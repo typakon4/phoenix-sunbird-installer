@@ -122,7 +122,7 @@ internal static class SelfTests
 
             // 5. launcher.conf & shortcuts
             string conf = File.ReadAllText(Path.Combine(paths.SunbirdHome, "launcher.conf"), Encoding.UTF8);
-            Check(conf.Contains("onboarded=true") && conf.Contains("auto_update=true") && conf.Contains("auto_start=false") && conf.Contains("developer_mode=false"),
+            Check(conf.Contains("onboarded=true") && conf.Contains("auto_update=true") && conf.Contains("patch_build_expiry=true") && conf.Contains("auto_start=false") && conf.Contains("developer_mode=false"),
                 "Unexpected launcher.conf content: " + conf);
             string deskLnk = Path.Combine(paths.DesktopDir, Setup.ShortcutName);
             string startLnk = Path.Combine(paths.StartMenuDir, Setup.ShortcutName);

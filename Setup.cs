@@ -21,8 +21,8 @@ using Microsoft.Win32;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 [assembly: AssemblyTitle("Discord Phoenix + Sunbird Setup")]
 [assembly: AssemblyProduct("Discord Phoenix + Sunbird")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyVersion("2.0.1.0")]
+[assembly: AssemblyFileVersion("2.0.1.0")]
 
 internal sealed class InstallPaths
 {
@@ -618,7 +618,7 @@ internal static class Setup
             { "auto_start", autoStart ? "true" : "false" },
             { "start_minimized", "false" },
             { "auto_update", "true" },
-            { "patch_build_expiry", "false" },
+            { "patch_build_expiry", "true" },
             { "developer_mode", "false" },
             { "channel", "stable" }
         };
@@ -636,7 +636,8 @@ internal static class Setup
                 if (!order.Contains(k, StringComparer.OrdinalIgnoreCase)) order.Add(k);
                 if (!k.Equals("onboarded", StringComparison.OrdinalIgnoreCase) &&
                     !k.Equals("auto_start", StringComparison.OrdinalIgnoreCase) &&
-                    !k.Equals("auto_update", StringComparison.OrdinalIgnoreCase))
+                    !k.Equals("auto_update", StringComparison.OrdinalIgnoreCase) &&
+                    !k.Equals("patch_build_expiry", StringComparison.OrdinalIgnoreCase))
                 {
                     values[k] = v;
                 }

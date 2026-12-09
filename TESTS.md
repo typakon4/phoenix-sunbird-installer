@@ -1,4 +1,4 @@
-# Отчёт проверки офлайн-установщика (v2.0)
+# Отчёт проверки офлайн-установщика (v2.0.1)
 
 ## Проверено после финальной сборки
 
@@ -13,7 +13,7 @@
    - `2. PASS fresh_offline_install_binaries` — полная офлайн-распаковка Phoenix `0.1.0.2498`, Sunbird `0.8.0` (`sunbird.exe`, `phoenix.dll`, `version.txt`) с проверкой версий и SHA-256 в изолированной песочнице.
    - `3. PASS uninstaller_stub_extracted (154112 bytes)` — извлечение компактного деинсталлятора (150 КБ вместо 273 МБ) с валидным PE-заголовком `MZ`.
    - `4. PASS plugins_and_settings_default_no_catppuccin` — все 17 плагинов установлены с проверкой SHA-256 и включены, применены настройки (`fakenitro`, `message-logger` RAM-only, `translate` RU/Google, `no-ads`, `no-telemetry`, `spotify-tweaks`, `more-quick-reactions=5`, `ShowHiddenThings`), `staff=false`, `remote_shell=false`, тема `Catppuccin Mocha` **НЕ включена** по умолчанию.
-   - `5. PASS launcher_conf_and_shortcuts` — `launcher.conf` (`onboarded=true`, `auto_update=true`, `auto_start=false`, `developer_mode=false`) и ярлыки на рабочем столе и в меню «Пуск».
+   - `5. PASS launcher_conf_and_shortcuts` — `launcher.conf` (`onboarded=true`, `auto_update=true`, `patch_build_expiry=true`, `auto_start=false`, `developer_mode=false`) и ярлыки на рабочем столе и в меню «Пуск».
    - `6. PASS reinstall_catppuccin_merge_and_backup` — повторная установка с галкой `Catppuccin Mocha` и `auto_start=true` включает тему, сохраняет пользовательские сторонние плагины, делает резервную копию прежнего `plugins.json` и не трогает обычный Discord.
    - `7. PASS corrupt_or_unpacked_exe_rejected` — повреждённый или неполный EXE отвергается до начала изменений.
    - `8. PASS cancellation_and_temp_cleanup` — отмена установки корректно очищает временные папки.
