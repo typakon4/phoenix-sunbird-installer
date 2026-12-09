@@ -1,0 +1,41 @@
+name: Build & Verify Source
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  compile:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile Setup stub and Pack utility (csc.exe /warn:4)
+        shell: cmd
+        run: |
+          set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          mkdir build-out
+          "%CSC%" /nologo /target:winexe /platform:x64 /optimize+ /debug- /warn:4 /warnaserror+ /codepage:65001 ^
+            /win32manifest:setup.manifest /win32icon:app.ico ^
+            /out:build-out\SetupStub.exe ^
+            /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Core.dll ^
+            /reference:System.IO.Compression.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll ^
+            /resource:preset.json,Preset /resource:app.ico,AppIcon ^
+            Setup.cs SelfTests.cs
+          "%CSC%" /nologo /target:exe /platform:x64 /optimize+ /debug- /warn:4 /warnaserror+ /codepage:65001 ^
+            /out:build-out\Pack.exe ^
+            /reference:System.Core.dll /reference:System.IO.Compression.dll /reference:System.Web.Extensions.dll ^
+            Pack.cs
+
+      - name: Validate preset.json schema
+        shell: pwsh
+        run: |
+          $p = Get-Content preset.json -Raw | ConvertFrom-Json
+          if ($p.plugin_artifacts.Count -ne 17) { throw "Expected 17 plugins" }
+          foreach ($a in $p.plugin_artifacts) {
+            if ($a.sha256.Length -ne 64) { throw "Invalid sha256 for $($a.id)" }
+          }
+          Write-Host "Validated $($p.plugin_artifacts.Count) plugin artifacts successfully."

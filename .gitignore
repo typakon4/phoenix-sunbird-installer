@@ -1,0 +1,10 @@
+.build-cache/
+Phoenix-Sunbird-Setup.exe
+*.zip
+*.zip.sha256
+*.tmp
+*.partial
+*.log
+OMP-INSTALLER.md
+self-test-results.txt
+report.txt
