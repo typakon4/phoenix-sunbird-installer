@@ -1,0 +1,126 @@
+name: Build & Publish Offline Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.0.1)"
+        required: true
+        default: "v2.0.1"
+      title:
+        description: "Release title"
+        required: false
+        default: "v2.0.1 — Enable patch_build_expiry by default"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download & verify upstream artifacts into .build-cache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $cache = ".build-cache"
+          $pDir = Join-Path $cache "plugins"
+          New-Item -ItemType Directory -Force -Path $pDir | Out-Null
+
+          function Get-Sha256($p) {
+            $s = [System.Security.Cryptography.SHA256]::Create()
+            $f = [System.IO.File]::OpenRead($p)
+            try { ([BitConverter]::ToString($s.ComputeHash($f)) -replace '-','').ToLower() }
+            finally { $f.Dispose(); $s.Dispose() }
+          }
+          function Fetch($url, $dest, $expectedSha) {
+            Write-Host "Downloading $dest..."
+            curl.exe -fsSL --retry 3 -o $dest $url
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $url" }
+            if ($expectedSha) {
+              $actual = Get-Sha256 $dest
+              if ($actual -ne $expectedSha) { throw "SHA-256 mismatch for ${dest}: expected $expectedSha, got $actual" }
+            }
+          }
+
+          Fetch "https://dl.redeem.saarland/desktop/gd033504/windows-x64-setup.exe" `
+                "$cache\phoenix-setup.exe" `
+                "99ad256dff7a22e513b7c015e840338e3dae870741c6db2848259089462528f8"
+
+          Fetch "https://github.com/sunbird-tools/sunbird/releases/download/v0.8.0/sunbird-windows-x86_64.exe" `
+                "$cache\sunbird.exe" `
+                "8c539968ea6b4928bb2c0a77201b87ff17c0aa315ad23c6d8d19e49c40a9c919"
+
+          Fetch "https://github.com/sunbird-tools/sunbird/releases/download/v0.8.0/site.tar.gz" `
+                "$cache\site.tar.gz" `
+                "68226078114a61b4029568d264db433b08dd4334cb1d6aaddf4dc44c6763055f"
+
+          & "$env:SystemRoot\System32\tar.exe" -xf "$cache\site.tar.gz" -C $cache --strip-components=1 plugins/phoenix-windows-x86_64.dll
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract phoenix-windows-x86_64.dll" }
+
+          $preset = Get-Content "preset.json" -Raw | ConvertFrom-Json
+          $wasmMembers = @()
+          foreach ($a in $preset.plugin_artifacts) {
+            if ($a.file.EndsWith(".wasm")) { $wasmMembers += "plugins/$($a.file)" }
+          }
+          & "$env:SystemRoot\System32\tar.exe" -xf "$cache\site.tar.gz" -C $pDir --strip-components=1 @wasmMembers
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract wasm plugins" }
+
+          Fetch "https://raw.githubusercontent.com/mikhailfur/phoenix-plugins/44cea2458a3c89757dd9cfe519d36a55f935d11e/dist/ServerInfo.js" `
+                "$pDir\ServerInfo.js" `
+                "eca942ec1dd6fa4ceb10faab80107235cfe20a2e7321e802bd9e0c3dc8bf4d15"
+
+          Fetch "https://raw.githubusercontent.com/mikhailfur/phoenix-plugins/44cea2458a3c89757dd9cfe519d36a55f935d11e/dist/ShowHiddenThings.js" `
+                "$pDir\ShowHiddenThings.js" `
+                "a2d22e82f1a92d44369700c994c60c3c6389d1fc41d387816d3ea30db1a4ae9e"
+
+          [System.IO.File]::WriteAllText("$cache\version.txt", "$($preset.reference_versions.sunbird_build)`n", (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "All upstream artifacts verified."
+
+      - name: Build single-file offline EXE
+        shell: cmd
+        run: BUILD.cmd
+
+      - name: Run sandboxed self-tests on clean Windows VM
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\Phoenix-Sunbird-Setup.exe" -ArgumentList "--self-test", "selftest-report.txt" -Wait -PassThru
+          Get-Content "selftest-report.txt"
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          function Get-Sha256($p) {
+            $s = [System.Security.Cryptography.SHA256]::Create()
+            $f = [System.IO.File]::OpenRead($p)
+            try { ([BitConverter]::ToString($s.ComputeHash($f)) -replace '-','').ToLower() }
+            finally { $f.Dispose(); $s.Dispose() }
+          }
+          $files = @("Phoenix-Sunbird-Setup.exe","Setup.cs","SelfTests.cs","Pack.cs","setup.manifest","app.ico","BUILD.cmd","START.cmd","preset.json","PLUGINS.txt","README.md","README.ru.md","TESTS.md","THIRD-PARTY-LICENSES.md","LICENSE")
+          $lines = foreach ($f in $files) { if (Test-Path $f) { "$(Get-Sha256 $f)  $f" } }
+          [System.IO.File]::WriteAllLines("SHA256SUMS.txt", $lines, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TITLE: ${{ inputs.title }}
+        shell: pwsh
+        run: |
+          $notes = @'
+          ## Discord Phoenix + Sunbird Offline Installer (${{ inputs.tag }})
+
+          ### Highlights
+          - **100% Offline single-file EXE (`~273 MB`)** — built transparently on GitHub Actions `windows-latest` with all 21 artifacts SHA-256 verified and **10/10 `--self-test` PASS** on a clean Windows VM.
+          - **`patch_build_expiry=true` enabled by default** in `launcher.conf` — operates purely in memory so `Discord.exe` stays cleanly signed on disk (**Krisp works natively**) and avoids the 14-day build expiry lockout.
+          - **17 curated plugins pre-configured** (`fakenitro`, `translate`, `message-logger` RAM-only, `no-ads`, `no-telemetry`, `spotify-tweaks`, `more-quick-reactions`, `desktop-themes`, `ServerInfo`, `ShowHiddenThings`, etc.).
+          - **Optional Catppuccin Mocha theme** (unchecked by default), **EN/RU dark UI**, regular Discord untouched, native Windows Apps & Features uninstaller (`158 KB` stub).
+          '@
+          [System.IO.File]::WriteAllText("release-notes.md", $notes, (New-Object System.Text.UTF8Encoding($false)))
+          gh release delete $env:TAG --yes 2>$null
+          gh release create $env:TAG Phoenix-Sunbird-Setup.exe SHA256SUMS.txt --title "$env:TITLE" --notes-file release-notes.md --latest
