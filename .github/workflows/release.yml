@@ -6,11 +6,11 @@ on:
       tag:
         description: "Release tag (e.g. v2.0.1)"
         required: true
-        default: "v2.0.1"
+        default: "v2.0.2"
       title:
         description: "Release title"
         required: false
-        default: "v2.0.1 — Enable patch_build_expiry by default"
+        default: "v2.0.2 — Fix Windows 10 extraction (remove tar.exe / Zstd dependency)"
 
 permissions:
   contents: write
@@ -116,7 +116,9 @@ jobs:
           ## Discord Phoenix + Sunbird Offline Installer (${{ inputs.tag }})
 
           ### Highlights
-          - **100% Offline single-file EXE (`~273 MB`)** — built transparently on GitHub Actions `windows-latest` with all 21 artifacts SHA-256 verified and **10/10 `--self-test` PASS** on a clean Windows VM.
+          - **Fixed Windows 10 installation error (Fixes #1)** — Discord Phoenix client files are now repacked per-file with standard GZip at build time and extracted via native `.NET GZipStream` with per-file **SHA-256 verification**. Zero dependency on `tar.exe` / ZIP method 93 (Zstandard), works identically on Windows 10 (including 22H2 build 19045) and Windows 11.
+          - **Faster install & less disk space** — streams client files directly from the offline EXE without writing a temporary 261 MB archive copy first.
+          - **100% Offline single-file EXE** — built transparently on GitHub Actions `windows-latest` with all 44 artifacts SHA-256 verified and **10/10 `--self-test` PASS** on a clean Windows VM.
           - **`patch_build_expiry=true` enabled by default** in `launcher.conf` — operates purely in memory so `Discord.exe` stays cleanly signed on disk (**Krisp works natively**) and avoids the 14-day build expiry lockout.
           - **17 curated plugins pre-configured** (`fakenitro`, `translate`, `message-logger` RAM-only, `no-ads`, `no-telemetry`, `spotify-tweaks`, `more-quick-reactions`, `desktop-themes`, `ServerInfo`, `ShowHiddenThings`, etc.).
           - **Optional Catppuccin Mocha theme** (unchecked by default), **EN/RU dark UI**, regular Discord untouched, native Windows Apps & Features uninstaller (`158 KB` stub).

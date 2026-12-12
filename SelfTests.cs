@@ -44,11 +44,16 @@ internal static class SelfTests
 
         try
         {
-            // 1. Bundle integrity
+            // 1. Bundle integrity (v2 pure .NET GZip format — zero tar.exe / zstd dependency on Windows 10)
             var bundle = OfflineBundle.Open(Setup.Self);
             Check(bundle.PhoenixVersion == Setup.PhoenixVersion, "Unexpected Phoenix version in TOC");
             Check(bundle.SunbirdVersion == Setup.SunbirdVersion, "Unexpected Sunbird version in TOC");
-            Check(bundle.Entries.ContainsKey("phoenix-setup.exe"), "Missing phoenix-setup.exe in bundle");
+            var appEntries = bundle.Entries.Keys.Where(k => k.StartsWith("app/", StringComparison.OrdinalIgnoreCase)).ToArray();
+            Check(appEntries.Length == 24, "Expected 24 Phoenix client files in bundle, got " + appEntries.Length);
+            Check(bundle.Entries.ContainsKey("app/Discord.exe"), "Missing app/Discord.exe in bundle");
+            Check(bundle.Entries.ContainsKey("app/discord_media.exe"), "Missing app/discord_media.exe in bundle");
+            Check(bundle.Entries.ContainsKey("app/krisp-bvc-o-pro-v3.kef"), "Missing Krisp model in bundle");
+            Check(bundle.Entries.ContainsKey("app/modules/discord_clips-0/discord_clips/discord_clips.exe"), "Missing discord_clips module in bundle");
             Check(bundle.Entries.ContainsKey("sunbird.exe"), "Missing sunbird.exe in bundle");
             Check(bundle.Entries.ContainsKey("phoenix.dll"), "Missing phoenix.dll in bundle");
             Check(bundle.Entries.ContainsKey("version.txt"), "Missing version.txt in bundle");
@@ -56,7 +61,13 @@ internal static class SelfTests
             Check(metaPlugins.Length == 17, "Expected 17 plugins in metadata");
             foreach (var p in metaPlugins)
                 Check(bundle.Entries.ContainsKey("plugins/" + p.File), "Missing plugin in bundle: " + p.File);
-            passed.Add("1. PASS bundle_toc_and_entries (21 artifacts present)");
+            passed.Add("1. PASS bundle_toc_and_entries (" + bundle.Entries.Count + " artifacts, pure .NET GZip, no tar.exe)");
+
+            // 1b. Path traversal rejection
+            bool traversalBlocked = false;
+            try { Setup.SafeRelativePath(sandbox, "../escape.exe"); }
+            catch (InvalidOperationException) { traversalBlocked = true; }
+            Check(traversalBlocked, "Path traversal was not blocked");
 
             // 2. Fresh offline install (default: 17 plugins ON, Catppuccin OFF)
             var paths = InstallPaths.ForSandbox(sandbox);
@@ -78,6 +89,8 @@ internal static class SelfTests
             Check(lastPct == 100, "Progress did not reach 100%");
             Check(Setup.IsInstalled(paths), "IsInstalled returned false after install");
             Check(FileVersionInfo.GetVersionInfo(paths.PhoenixExe).FileVersion == Setup.PhoenixVersion, "Discord.exe version mismatch");
+            Check(Setup.HashFile(paths.PhoenixExe) == bundle.Entries["app/Discord.exe"].Sha256, "Discord.exe hash mismatch");
+            Check(File.Exists(Path.Combine(paths.PhoenixApp, "modules", "discord_clips-0", "discord_clips", "discord_clips.exe")), "discord_clips.exe missing");
             Check(Setup.HashFile(paths.SunbirdExe) == bundle.Entries["sunbird.exe"].Sha256, "sunbird.exe hash mismatch");
             Check(Setup.HashFile(Path.Combine(paths.SunbirdDir, "phoenix.dll")) == bundle.Entries["phoenix.dll"].Sha256, "phoenix.dll hash mismatch");
             Check(File.Exists(Path.Combine(paths.SunbirdDir, "version.txt")), "version.txt missing");

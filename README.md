@@ -26,7 +26,7 @@
 
 ## Features
 
-- **100% Offline Single-File EXE** — Everything (`Phoenix 0.1.0.2498`, `Sunbird 0.8.0`, and all `17 plugins`) is packed into one PE-overlay executable with per-file **SHA-256 verification** on extract. No internet needed during installation.
+- **100% Offline Single-File EXE (Windows 10 & 11)** — Everything (`Phoenix 0.1.0.2498`, `Sunbird 0.8.0`, and all `17 plugins`) is packed into one PE-overlay executable using pure .NET GZip extraction with per-file **SHA-256 verification** (no `tar.exe` / Zstd dependency on Windows 10, no internet needed).
 - **Zero Admin Rights Required** — Installs cleanly per-user into `%LOCALAPPDATA%\DiscordPhoenix` and `%LOCALAPPDATA%\Sunbird` with Sunbird auto-updates and in-memory `patch_build_expiry=true` enabled (keeps `Discord.exe` cleanly signed so Krisp works and avoids the 14-day build expiry lockout).
 - **Regular Discord Untouched** — Installs completely side-by-side without modifying `%LOCALAPPDATA%\Discord` or your regular Discord shortcuts.
 - **17 Curated Plugins Ready Out of the Box** — Pre-installed and sensibly pre-configured (RAM-only MessageLogger, manual Google Translate, FakeNitro, NoAds, NoTelemetry, Spotify Tweaks, etc.).

@@ -21,8 +21,8 @@ using Microsoft.Win32;
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 [assembly: AssemblyTitle("Discord Phoenix + Sunbird Setup")]
 [assembly: AssemblyProduct("Discord Phoenix + Sunbird")]
-[assembly: AssemblyVersion("2.0.1.0")]
-[assembly: AssemblyFileVersion("2.0.1.0")]
+[assembly: AssemblyVersion("2.0.2.0")]
+[assembly: AssemblyFileVersion("2.0.2.0")]
 
 internal sealed class InstallPaths
 {
@@ -175,7 +175,7 @@ internal sealed class OfflineBundle
             }
 
             var meta = Setup.Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(tocBytes));
-            Setup.Require(Convert.ToInt32(meta["format"]) == 1, "Неподдерживаемый формат офлайн-пакета.");
+            Setup.Require(Convert.ToInt32(meta["format"]) == 2, "Неподдерживаемый формат офлайн-пакета.");
 
             var bundle = new OfflineBundle {
                 BundlePath = path,
@@ -428,106 +428,51 @@ internal static class Setup
         Thread.Sleep(250);
     }
 
-    internal static string RunTar(string arguments, CancellationToken token)
+    internal static string SafeRelativePath(string rootDir, string relUnixPath)
     {
-        string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
-        Require(File.Exists(tar), "Не найден системный Windows tar.exe. Требуется актуальная Windows 10 или Windows 11.");
-
-        var info = new ProcessStartInfo(tar, arguments) {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        using (var process = Process.Start(info))
-        {
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = process.StandardError.ReadToEndAsync();
-            while (!process.WaitForExit(100))
-            {
-                if (token.IsCancellationRequested)
-                {
-                    try { process.Kill(); } catch { }
-                    try { process.WaitForExit(2000); } catch { }
-                    token.ThrowIfCancellationRequested();
-                }
-            }
-            token.ThrowIfCancellationRequested();
-            Require(process.ExitCode == 0,
-                "Windows tar не смог распаковать архив клиента. Проверьте обновления Windows (поддержка Zstandard).\n" + stderr.GetAwaiter().GetResult());
-            return stdout.GetAwaiter().GetResult();
-        }
+        Require(!string.IsNullOrEmpty(relUnixPath) && !relUnixPath.StartsWith("/") && !relUnixPath.StartsWith("\\"),
+            "Архив содержит недопустимый абсолютный путь.");
+        string fullRoot = Path.GetFullPath(rootDir).TrimEnd('\\') + "\\";
+        string fullDest = Path.GetFullPath(Path.Combine(rootDir, relUnixPath.Replace('/', Path.DirectorySeparatorChar)));
+        Require(fullDest.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase),
+            "Архив содержит недопустимый путь вне папки установки: " + relUnixPath);
+        return fullDest;
     }
 
-    internal static void ExtractPhoenixArchive(string archive, string targetDir, CancellationToken token, Action<int, string> report, int startPct, int endPct)
+    internal static void ExtractPhoenixAppFiles(OfflineBundle bundle, string targetDir, CancellationToken token, Action<int, string> report, int startPct, int endPct)
     {
-        report(startPct, "Проверка структуры архива Discord Phoenix…");
-        string listing = RunTar("-tf " + Quote(archive), token);
-        string[] lines = listing.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        string fullTarget = Path.GetFullPath(targetDir).TrimEnd('\\') + "\\";
-
-        foreach (var entry in lines)
-        {
-            string normalized = Path.GetFullPath(Path.Combine(targetDir, entry.Replace('/', Path.DirectorySeparatorChar)));
-            Require(normalized.StartsWith(fullTarget, StringComparison.OrdinalIgnoreCase),
-                "Архив содержит недопустимый путь вне папки установки.");
-        }
+        var appEntries = bundle.Entries.Values
+            .Where(e => e.Name.StartsWith("app/", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Require(appEntries.Length > 0, Loc.T("В пакете отсутствуют файлы клиента Discord Phoenix.", "Discord Phoenix client files are missing from bundle."));
 
         Directory.CreateDirectory(targetDir);
-        string tar = Path.Combine(Environment.SystemDirectory, "tar.exe");
-        var info = new ProcessStartInfo(tar, "-xvf " + Quote(archive) + " -C " + Quote(targetDir)) {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
+        long totalBytes = Math.Max(1, appEntries.Sum(e => e.RawSize));
+        long completedBefore = 0;
+        long lastReportedMb = -1;
 
-        int totalEntries = Math.Max(1, lines.Length);
-        int done = 0;
-        var errBuf = new StringBuilder();
-
-        using (var process = Process.Start(info))
+        for (int i = 0; i < appEntries.Length; i++)
         {
-            process.OutputDataReceived += (s, e) => {
-                if (e.Data != null)
-                {
-                    int c = Interlocked.Increment(ref done);
-                    int pct = startPct + (int)((long)Math.Min(c, totalEntries) * (endPct - startPct) / totalEntries);
-                    if (c % 5 == 0 || c == totalEntries)
-                        report(pct, "Распаковка клиента Discord Phoenix… (" + Math.Min(c, totalEntries) + " / " + totalEntries + ")");
-                }
-            };
-            process.ErrorDataReceived += (s, e) => {
-                if (e.Data == null) return;
-                // bsdtar -xvf writes verbose progress lines ("x filename") to stderr on Windows!
-                if (e.Data.StartsWith("x "))
-                {
-                    int c = Interlocked.Increment(ref done);
-                    int pct = startPct + (int)((long)Math.Min(c, totalEntries) * (endPct - startPct) / totalEntries);
-                    if (c % 5 == 0 || c == totalEntries)
-                        report(pct, "Распаковка клиента Discord Phoenix… (" + Math.Min(c, totalEntries) + " / " + totalEntries + ")");
-                }
-                else
-                {
-                    lock (errBuf) { if (errBuf.Length < 4000) errBuf.AppendLine(e.Data); }
-                }
-            };
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-
-            while (!process.WaitForExit(100))
-            {
-                if (token.IsCancellationRequested)
-                {
-                    try { process.Kill(); } catch { }
-                    try { process.WaitForExit(2000); } catch { }
-                    token.ThrowIfCancellationRequested();
-                }
-            }
-            process.WaitForExit();
             token.ThrowIfCancellationRequested();
-            Require(process.ExitCode == 0,
-                "Ошибка распаковки Discord Phoenix (код " + process.ExitCode + ").\n" + errBuf.ToString());
+            var entry = appEntries[i];
+            string rel = entry.Name.Substring(4);
+            string dest = SafeRelativePath(targetDir, rel);
+            long baseBytes = completedBefore;
+
+            bundle.ExtractEntry(entry.Name, dest, token, (done, size) => {
+                long cur = baseBytes + done;
+                long mb = cur / (1024 * 1024);
+                if (mb != lastReportedMb)
+                {
+                    lastReportedMb = mb;
+                    int pct = startPct + (int)(cur * (endPct - startPct) / totalBytes);
+                    report(pct, string.Format(
+                        Loc.T("Распаковка Discord Phoenix… ({0} / {1} МБ)", "Extracting Discord Phoenix… ({0} / {1} MB)"),
+                        mb, totalBytes / (1024 * 1024)));
+                }
+            });
+            completedBefore += entry.RawSize;
         }
     }
 
@@ -903,8 +848,8 @@ internal static class Setup
         Directory.CreateDirectory(paths.LocalAppData);
 
         long freeBytes = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(paths.LocalAppData))).AvailableFreeSpace;
-        Require(freeBytes >= 1400L * 1024 * 1024,
-            "Недостаточно свободного места на диске (требуется минимум 1.4 ГБ).");
+        Require(freeBytes >= 1000L * 1024 * 1024,
+            Loc.T("Недостаточно свободного места на диске (требуется минимум 1 ГБ).", "Not enough free disk space (at least 1 GB required)."));
 
         report(2, Loc.T("Проверка целостности офлайн-установщика…", "Verifying offline bundle integrity…"));
         var bundle = OfflineBundle.Open(bundleExe);
@@ -913,20 +858,8 @@ internal static class Setup
         Directory.CreateDirectory(work);
         try
         {
-            string setupArchive = Path.Combine(work, "phoenix-setup.exe");
-            long lastReportedMb = -1;
-            bundle.ExtractEntry("phoenix-setup.exe", setupArchive, token, (done, total) => {
-                long mb = done / (1024 * 1024);
-                if (mb != lastReportedMb)
-                {
-                    lastReportedMb = mb;
-                    int pct = 3 + (int)(done * 35 / Math.Max(1, total));
-                    report(pct, string.Format(Loc.T("Извлечение архива клиента… ({0} / {1} МБ)", "Extracting client archive… ({0} / {1} MB)"), mb, total / (1024 * 1024)));
-                }
-            });
-
             string stagedApp = Path.Combine(work, "app");
-            ExtractPhoenixArchive(setupArchive, stagedApp, token, report, 38, 76);
+            ExtractPhoenixAppFiles(bundle, stagedApp, token, report, 3, 76);
 
             string stagedDiscord = Path.Combine(stagedApp, "Discord.exe");
             Require(File.Exists(stagedDiscord), Loc.T("В распакованном архиве не найден Discord.exe.", "Discord.exe not found in extracted archive."));

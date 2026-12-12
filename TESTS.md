@@ -1,15 +1,15 @@
-# Отчёт проверки офлайн-установщика (v2.0.1)
+# Отчёт проверки офлайн-установщика (v2.0.2)
 
 ## Проверено после финальной сборки
 
 1. **Компиляция и упаковка (`BUILD.cmd`)**:
    - Компиляция `Setup.cs` + `SelfTests.cs` (`/warn:4`, Windows x64, .NET Framework 4.7.2, `app.ico` + `setup.manifest`): **0 предупреждений, код выхода 0**.
    - Компиляция `Pack.cs`: **0 предупреждений, код выхода 0**.
-   - Упаковка 21 проверенного по SHA-256 артефакта (`phoenix-setup.exe`, `sunbird.exe`, `phoenix.dll`, `version.txt`, 17 плагинов) в единый PE-overlay `Phoenix-Sunbird-Setup.exe`: **286 137 079 байт (272.9 МБ), код выхода 0**.
+   - Упаковка 44 проверенных по SHA-256 артефактов (24 файла клиента Phoenix, перепакованных нативным GZip, `sunbird.exe`, `phoenix.dll`, `version.txt`, 17 плагинов) в единый PE-overlay `Phoenix-Sunbird-Setup.exe`: **282 261 007 байт (269.2 МБ), код выхода 0**. Без зависимости от системного `tar.exe` / Zstandard на Windows 10.
    - Заголовок и размер stub-деинсталлятора: **154 112 байт (150 КБ)**.
 
 2. **Автотесты (`Phoenix-Sunbird-Setup.exe --self-test`, 10/10 PASS, код выхода 0)**:
-   - `1. PASS bundle_toc_and_entries (21 artifacts present)` — проверка футера `PXSBBND1`, SHA-256 оглавления и всех 21 ресурса.
+   - `1. PASS bundle_toc_and_entries (44 artifacts, pure .NET GZip, no tar.exe)` — проверка футера `PXSBBND1`, SHA-256 оглавления, всех 44 ресурсов и защиты от path traversal.
    - `2. PASS fresh_offline_install_binaries` — полная офлайн-распаковка Phoenix `0.1.0.2498`, Sunbird `0.8.0` (`sunbird.exe`, `phoenix.dll`, `version.txt`) с проверкой версий и SHA-256 в изолированной песочнице.
    - `3. PASS uninstaller_stub_extracted (154112 bytes)` — извлечение компактного деинсталлятора (150 КБ вместо 273 МБ) с валидным PE-заголовком `MZ`.
    - `4. PASS plugins_and_settings_default_no_catppuccin` — все 17 плагинов установлены с проверкой SHA-256 и включены, применены настройки (`fakenitro`, `message-logger` RAM-only, `translate` RU/Google, `no-ads`, `no-telemetry`, `spotify-tweaks`, `more-quick-reactions=5`, `ShowHiddenThings`), `staff=false`, `remote_shell=false`, тема `Catppuccin Mocha` **НЕ включена** по умолчанию.
