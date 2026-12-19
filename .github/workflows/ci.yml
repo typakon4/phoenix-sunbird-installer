@@ -13,16 +13,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile Setup stub and Pack utility (csc.exe /warn:4)
+      - name: Compile Online, Offline stub, and Pack utility (csc.exe /warn:4 /warnaserror+)
         shell: cmd
         run: |
           set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           mkdir build-out
           "%CSC%" /nologo /target:winexe /platform:x64 /optimize+ /debug- /warn:4 /warnaserror+ /codepage:65001 ^
+            /define:ONLINE ^
+            /win32manifest:setup.manifest /win32icon:app.ico ^
+            /out:build-out\Phoenix-Sunbird-Setup-Online.exe ^
+            /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Core.dll ^
+            /reference:System.IO.Compression.dll /reference:System.Net.Http.dll /reference:System.Web.Extensions.dll ^
+            /resource:preset.json,Preset /resource:app.ico,AppIcon ^
+            Setup.cs SelfTests.cs
+          "%CSC%" /nologo /target:winexe /platform:x64 /optimize+ /debug- /warn:4 /warnaserror+ /codepage:65001 ^
             /win32manifest:setup.manifest /win32icon:app.ico ^
             /out:build-out\SetupStub.exe ^
             /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Core.dll ^
-            /reference:System.IO.Compression.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll ^
+            /reference:System.IO.Compression.dll /reference:System.Web.Extensions.dll ^
             /resource:preset.json,Preset /resource:app.ico,AppIcon ^
             Setup.cs SelfTests.cs
           "%CSC%" /nologo /target:exe /platform:x64 /optimize+ /debug- /warn:4 /warnaserror+ /codepage:65001 ^
@@ -30,12 +38,23 @@ jobs:
             /reference:System.Core.dll /reference:System.IO.Compression.dll /reference:System.Web.Extensions.dll ^
             Pack.cs
 
+      - name: Run sandboxed self-tests on Online installer
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\build-out\Phoenix-Sunbird-Setup-Online.exe" -ArgumentList "--self-test", "online-selftest.txt" -Wait -PassThru
+          Get-Content "online-selftest.txt"
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+
       - name: Validate preset.json schema
         shell: pwsh
         run: |
           $p = Get-Content preset.json -Raw | ConvertFrom-Json
           if ($p.plugin_artifacts.Count -ne 17) { throw "Expected 17 plugins" }
+          foreach ($k in "phoenix_sha256","sunbird_exe_sha256","sunbird_dll_sha256","site_tar_sha256") {
+            if ($p.reference_versions.$k.Length -ne 64) { throw "Invalid $k" }
+          }
           foreach ($a in $p.plugin_artifacts) {
             if ($a.sha256.Length -ne 64) { throw "Invalid sha256 for $($a.id)" }
+            if (-not $a.url.StartsWith("https://")) { throw "Non-HTTPS URL for $($a.id)" }
           }
-          Write-Host "Validated $($p.plugin_artifacts.Count) plugin artifacts successfully."
+          Write-Host "Validated preset.json ($($p.plugin_artifacts.Count) plugins, Phoenix $($p.reference_versions.phoenix), Sunbird $($p.reference_versions.sunbird))."

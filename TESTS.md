@@ -1,28 +1,32 @@
-# Отчёт проверки офлайн-установщика (v2.0.2)
+# Verification Report (v2.1.0)
 
-## Проверено после финальной сборки
+## Verified locally & on clean Windows GitHub Actions VM
 
-1. **Компиляция и упаковка (`BUILD.cmd`)**:
-   - Компиляция `Setup.cs` + `SelfTests.cs` (`/warn:4`, Windows x64, .NET Framework 4.7.2, `app.ico` + `setup.manifest`): **0 предупреждений, код выхода 0**.
-   - Компиляция `Pack.cs`: **0 предупреждений, код выхода 0**.
-   - Упаковка 44 проверенных по SHA-256 артефактов (24 файла клиента Phoenix, перепакованных нативным GZip, `sunbird.exe`, `phoenix.dll`, `version.txt`, 17 плагинов) в единый PE-overlay `Phoenix-Sunbird-Setup.exe`: **282 261 007 байт (269.2 МБ), код выхода 0**. Без зависимости от системного `tar.exe` / Zstandard на Windows 10.
-   - Заголовок и размер stub-деинсталлятора: **154 112 байт (150 КБ)**.
+1. **Compilation (`BUILD.cmd all`, `/warn:4 /warnaserror+`, zero warnings)**:
+   - `Phoenix-Sunbird-Setup-Online.exe` (`#define ONLINE`): **165,376 bytes (~161.5 KB)** — zero embedded `.exe`/`.dll` binaries, zero PE overlay, no `Microsoft.CSharp.dll` dependency.
+   - `Phoenix-Sunbird-Setup.exe` (offline bundle): **284,144,555 bytes (~271.0 MB)** — 46 SHA-256 verified artifacts (`26` official Discord Phoenix `2.0.101321` files repacked with native .NET GZip, `sunbird.exe` `v0.8.5`, `phoenix.dll` `v0.8.5`, `version.txt`, and `17` curated plugins).
+   - `Uninstaller stub` (`Offline` mode): **169,984 bytes (~166 KB)**.
 
-2. **Автотесты (`Phoenix-Sunbird-Setup.exe --self-test`, 10/10 PASS, код выхода 0)**:
-   - `1. PASS bundle_toc_and_entries (44 artifacts, pure .NET GZip, no tar.exe)` — проверка футера `PXSBBND1`, SHA-256 оглавления, всех 44 ресурсов и защиты от path traversal.
-   - `2. PASS fresh_offline_install_binaries` — полная офлайн-распаковка Phoenix `0.1.0.2498`, Sunbird `0.8.0` (`sunbird.exe`, `phoenix.dll`, `version.txt`) с проверкой версий и SHA-256 в изолированной песочнице.
-   - `3. PASS uninstaller_stub_extracted (154112 bytes)` — извлечение компактного деинсталлятора (150 КБ вместо 273 МБ) с валидным PE-заголовком `MZ`.
-   - `4. PASS plugins_and_settings_default_no_catppuccin` — все 17 плагинов установлены с проверкой SHA-256 и включены, применены настройки (`fakenitro`, `message-logger` RAM-only, `translate` RU/Google, `no-ads`, `no-telemetry`, `spotify-tweaks`, `more-quick-reactions=5`, `ShowHiddenThings`), `staff=false`, `remote_shell=false`, тема `Catppuccin Mocha` **НЕ включена** по умолчанию.
-   - `5. PASS launcher_conf_and_shortcuts` — `launcher.conf` (`onboarded=true`, `auto_update=true`, `patch_build_expiry=true`, `auto_start=false`, `developer_mode=false`) и ярлыки на рабочем столе и в меню «Пуск».
-   - `6. PASS reinstall_catppuccin_merge_and_backup` — повторная установка с галкой `Catppuccin Mocha` и `auto_start=true` включает тему, сохраняет пользовательские сторонние плагины, делает резервную копию прежнего `plugins.json` и не трогает обычный Discord.
-   - `7. PASS corrupt_or_unpacked_exe_rejected` — повреждённый или неполный EXE отвергается до начала изменений.
-   - `8. PASS cancellation_and_temp_cleanup` — отмена установки корректно очищает временные папки.
-   - `9. PASS uninstall_keep_user_data` — удаление программных файлов и ярлыков с сохранением настроек/плагинов и без затрагивания обычного Discord.
-   - `10. PASS uninstall_full_wipe_preserves_legacy_discord` — полное удаление данных Phoenix без затрагивания обычного Discord.
+2. **Sandboxed self-tests (`--self-test`, 10/10 PASS on BOTH EXEs)**:
+   - `preset_metadata_v210` — Phoenix `2.0.101321`, Sunbird `v0.8.5`, 17 plugins.
+   - `safe_relative_path_blocks_traversal` — rejects `../escape.exe`.
+   - `copy_stream_checked_and_hash_rejection` — accepts valid streams and rejects/deletes hash mismatches.
+   - `pure_dotnet_targz_extractor` — extracts selected files from `.tar.gz` using pure managed `GZipStream` + POSIX tar parser (zero `tar.exe`).
+   - `native_ishelllink_shortcut_no_wscript` — creates, reads back, and removes `.lnk` shortcuts via native COM `IShellLinkW` + `IPersistFile` (zero `WScript.Shell`).
+   - `offline_bundle_toc` / `online_exe_lightweight_no_overlay` — confirms exact artifact count (46) for offline and `<512 KB` zero-overlay build for online.
+   - `offline_install_verified_and_uninstaller_stub` — full extraction of Phoenix `2.0.101321` (including `discord_media_core.dll`, Krisp `.kef` models, `discord_clips.exe`), Sunbird `v0.8.5`, `discord.txt`, and all 17 plugins with exact SHA-256 checks.
+   - `corrupt_bundle_and_cancellation` — rejects truncated/unpacked stub and cleans staging temp directory on cancel.
+   - `plugins_defaults_reinstall_merge_backup_and_launcher_conf` — 17 plugins enabled, `Catppuccin Mocha` OFF by default, `message-logger` RAM-only, `translate` Google (`ru`/`en`), `staff=false`, `remote_shell=false`, `patch_build_expiry=true`, reinstall preserves custom user plugins and creates backup of `plugins.json`.
+   - `uninstall_keep_and_wipe_preserves_legacy_discord` — same-volume `MoveFileEx` cleanup target check (zero `cmd.exe ping & del`), uninstall keeping user data, full wipe, and regular Discord left untouched.
 
-3. **Визуальная проверка UI (`--screenshot`)**:
-   - Проверено реальное окно установщика: тёмная тема Discord, чёткая high-DPI иконка Phoenix (16–256px), выравнивание чекбоксов, отсутствие обрезанного текста, ссылка на список из 17 плагинов, скруглённый прогресс-бар и кнопки.
+3. **Visual UI inspection (`--screenshot`)**:
+   - Verified both EN and RU screenshots (`docs/screenshot-en.png`, `docs/screenshot-ru.png`): crisp icon, aligned cards, no clipping, `UseMnemonic = false` on status/path labels so `&` renders properly.
 
-## Что не проверялось на этой машине
+4. **Supply-chain transparency**:
+   - Official Discord Phoenix `2.0.101321` fetched straight from `https://stable.dl2.discordapp.net/distro/phoenix/stable/win/x64/2.0.101321/full.distro` (valid Discord Inc. Authenticode signature, `WinVerifyTrust: 0x00000000`).
+   - GitHub Actions release workflow generates `SHA256SUMS.txt` and attaches **Build Provenance Attestations** (`actions/attest-build-provenance@v2`) for both EXEs.
 
-- Реальная установка с записью в реестр и живым входом в аккаунт на чистой Windows 10/11 VM (на машине не запускалась живая установка поверх профиля владельца, чтобы не затронуть действующий клиент).
+## Not tested on this machine
+
+- Live Windows 10 VM install + `sunbird.exe --install-discord` interactive download dialog + live Discord account login (host's real Discord/Sunbird/Registry were not modified during testing).
+- Authenticode signing (no paid certificate or SignPath enrollment yet) and Microsoft Security Intelligence false-positive portal submission (requires manual upload).

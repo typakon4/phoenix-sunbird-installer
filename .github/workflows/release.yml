@@ -1,19 +1,21 @@
-name: Build & Publish Offline Release
+name: Build & Publish Release
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.1)"
+        description: "Release tag (e.g. v2.1.0)"
         required: true
-        default: "v2.0.2"
+        default: "v2.1.0"
       title:
         description: "Release title"
         required: false
-        default: "v2.0.2 — Fix Windows 10 extraction (remove tar.exe / Zstd dependency)"
+        default: "v2.1.0 — Online Installer, Sunbird v0.8.5, Phoenix 2.0.101321 & AV heuristic cleanup"
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -22,18 +24,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download & verify upstream artifacts into .build-cache
+      - name: Download & verify official upstream artifacts into .build-cache-v085
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $cache = ".build-cache"
+          $preset = Get-Content "preset.json" -Raw | ConvertFrom-Json
+          $refs = $preset.reference_versions
+          $cache = ".build-cache-v085"
           $pDir = Join-Path $cache "plugins"
           New-Item -ItemType Directory -Force -Path $pDir | Out-Null
 
           function Get-Sha256($p) {
             $s = [System.Security.Cryptography.SHA256]::Create()
             $f = [System.IO.File]::OpenRead($p)
-            try { ([BitConverter]::ToString($s.ComputeHash($f)) -replace '-','').ToLower() }
+            try { ([BitConverter]::ToString($s.ComputeHash($f)) -replace '-','').ToLowerInvariant() }
             finally { $f.Dispose(); $s.Dispose() }
           }
           function Fetch($url, $dest, $expectedSha) {
@@ -46,50 +50,49 @@ jobs:
             }
           }
 
-          Fetch "https://dl.redeem.saarland/desktop/gd033504/windows-x64-setup.exe" `
-                "$cache\phoenix-setup.exe" `
-                "99ad256dff7a22e513b7c015e840338e3dae870741c6db2848259089462528f8"
+          Fetch $refs.phoenix_url "$cache\full.distro" $refs.phoenix_sha256
+          pwsh -NoProfile -File ".\UnpackDistro.ps1" -DistroPath "$cache\full.distro" -OutputDir "$cache\app" -ExpectedSha256 $refs.phoenix_sha256 -ExpectedVersion $refs.phoenix
 
-          Fetch "https://github.com/sunbird-tools/sunbird/releases/download/v0.8.0/sunbird-windows-x86_64.exe" `
-                "$cache\sunbird.exe" `
-                "8c539968ea6b4928bb2c0a77201b87ff17c0aa315ad23c6d8d19e49c40a9c919"
+          Fetch $refs.sunbird_exe_url "$cache\sunbird.exe" $refs.sunbird_exe_sha256
+          Fetch $refs.sunbird_dll_url "$cache\phoenix-windows-x86_64.dll" $refs.sunbird_dll_sha256
+          Fetch $refs.site_tar_url "$cache\site.tar.gz" $refs.site_tar_sha256
 
-          Fetch "https://github.com/sunbird-tools/sunbird/releases/download/v0.8.0/site.tar.gz" `
-                "$cache\site.tar.gz" `
-                "68226078114a61b4029568d264db433b08dd4334cb1d6aaddf4dc44c6763055f"
-
-          & "$env:SystemRoot\System32\tar.exe" -xf "$cache\site.tar.gz" -C $cache --strip-components=1 plugins/phoenix-windows-x86_64.dll
-          if ($LASTEXITCODE -ne 0) { throw "Failed to extract phoenix-windows-x86_64.dll" }
-
-          $preset = Get-Content "preset.json" -Raw | ConvertFrom-Json
           $wasmMembers = @()
           foreach ($a in $preset.plugin_artifacts) {
-            if ($a.file.EndsWith(".wasm")) { $wasmMembers += "plugins/$($a.file)" }
+            if ($a.site_fallback) { $wasmMembers += "plugins/$($a.file)" }
           }
           & "$env:SystemRoot\System32\tar.exe" -xf "$cache\site.tar.gz" -C $pDir --strip-components=1 @wasmMembers
-          if ($LASTEXITCODE -ne 0) { throw "Failed to extract wasm plugins" }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract official wasm plugins" }
 
-          Fetch "https://raw.githubusercontent.com/mikhailfur/phoenix-plugins/44cea2458a3c89757dd9cfe519d36a55f935d11e/dist/ServerInfo.js" `
-                "$pDir\ServerInfo.js" `
-                "eca942ec1dd6fa4ceb10faab80107235cfe20a2e7321e802bd9e0c3dc8bf4d15"
+          foreach ($a in $preset.plugin_artifacts) {
+            $dest = Join-Path $pDir $a.file
+            if (-not $a.site_fallback) {
+              Fetch $a.url $dest $a.sha256
+            } else {
+              $actual = Get-Sha256 $dest
+              if ($actual -ne $a.sha256) { throw "SHA-256 mismatch for $($a.file): expected $($a.sha256), got $actual" }
+            }
+          }
 
-          Fetch "https://raw.githubusercontent.com/mikhailfur/phoenix-plugins/44cea2458a3c89757dd9cfe519d36a55f935d11e/dist/ShowHiddenThings.js" `
-                "$pDir\ShowHiddenThings.js" `
-                "a2d22e82f1a92d44369700c994c60c3c6389d1fc41d387816d3ea30db1a4ae9e"
-
-          [System.IO.File]::WriteAllText("$cache\version.txt", "$($preset.reference_versions.sunbird_build)`n", (New-Object System.Text.UTF8Encoding($false)))
+          [System.IO.File]::WriteAllText("$cache\version.txt", "$($refs.sunbird_build)`n", (New-Object System.Text.UTF8Encoding($false)))
           Write-Host "All upstream artifacts verified."
 
-      - name: Build single-file offline EXE
+      - name: Build Online and Offline EXEs
         shell: cmd
-        run: BUILD.cmd
+        run: BUILD.cmd all
 
-      - name: Run sandboxed self-tests on clean Windows VM
+      - name: Run sandboxed self-tests on both EXEs
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath ".\Phoenix-Sunbird-Setup.exe" -ArgumentList "--self-test", "selftest-report.txt" -Wait -PassThru
-          Get-Content "selftest-report.txt"
-          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          Write-Host "=== Testing Online installer ==="
+          $p1 = Start-Process -FilePath ".\Phoenix-Sunbird-Setup-Online.exe" -ArgumentList "--self-test", "selftest-online.txt" -Wait -PassThru
+          Get-Content "selftest-online.txt"
+          if ($p1.ExitCode -ne 0) { exit $p1.ExitCode }
+
+          Write-Host "=== Testing Offline installer ==="
+          $p2 = Start-Process -FilePath ".\Phoenix-Sunbird-Setup.exe" -ArgumentList "--self-test", "selftest-offline.txt" -Wait -PassThru
+          Get-Content "selftest-offline.txt"
+          if ($p2.ExitCode -ne 0) { exit $p2.ExitCode }
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh
@@ -97,13 +100,20 @@ jobs:
           function Get-Sha256($p) {
             $s = [System.Security.Cryptography.SHA256]::Create()
             $f = [System.IO.File]::OpenRead($p)
-            try { ([BitConverter]::ToString($s.ComputeHash($f)) -replace '-','').ToLower() }
+            try { ([BitConverter]::ToString($s.ComputeHash($f)) -replace '-','').ToLowerInvariant() }
             finally { $f.Dispose(); $s.Dispose() }
           }
-          $files = @("Phoenix-Sunbird-Setup.exe","Setup.cs","SelfTests.cs","Pack.cs","setup.manifest","app.ico","BUILD.cmd","START.cmd","preset.json","PLUGINS.txt","README.md","README.ru.md","TESTS.md","THIRD-PARTY-LICENSES.md","LICENSE")
+          $files = @("Phoenix-Sunbird-Setup-Online.exe","Phoenix-Sunbird-Setup.exe","Setup.cs","SelfTests.cs","Pack.cs","UnpackDistro.ps1","setup.manifest","app.ico","BUILD.cmd","START.cmd","preset.json","PLUGINS.txt","README.md","README.ru.md","TESTS.md","THIRD-PARTY-LICENSES.md","LICENSE")
           $lines = foreach ($f in $files) { if (Test-Path $f) { "$(Get-Sha256 $f)  $f" } }
           [System.IO.File]::WriteAllLines("SHA256SUMS.txt", $lines, (New-Object System.Text.UTF8Encoding($false)))
           Get-Content "SHA256SUMS.txt"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            Phoenix-Sunbird-Setup-Online.exe
+            Phoenix-Sunbird-Setup.exe
 
       - name: Publish GitHub Release
         env:
@@ -113,16 +123,27 @@ jobs:
         shell: pwsh
         run: |
           $notes = @'
-          ## Discord Phoenix + Sunbird Offline Installer (${{ inputs.tag }})
+          ## Discord Phoenix + Sunbird Installer (${{ inputs.tag }})
 
-          ### Highlights
-          - **Fixed Windows 10 installation error (Fixes #1)** — Discord Phoenix client files are now repacked per-file with standard GZip at build time and extracted via native `.NET GZipStream` with per-file **SHA-256 verification**. Zero dependency on `tar.exe` / ZIP method 93 (Zstandard), works identically on Windows 10 (including 22H2 build 19045) and Windows 11.
-          - **Faster install & less disk space** — streams client files directly from the offline EXE without writing a temporary 261 MB archive copy first.
-          - **100% Offline single-file EXE** — built transparently on GitHub Actions `windows-latest` with all 44 artifacts SHA-256 verified and **10/10 `--self-test` PASS** on a clean Windows VM.
-          - **`patch_build_expiry=true` enabled by default** in `launcher.conf` — operates purely in memory so `Discord.exe` stays cleanly signed on disk (**Krisp works natively**) and avoids the 14-day build expiry lockout.
-          - **17 curated plugins pre-configured** (`fakenitro`, `translate`, `message-logger` RAM-only, `no-ads`, `no-telemetry`, `spotify-tweaks`, `more-quick-reactions`, `desktop-themes`, `ServerInfo`, `ShowHiddenThings`, etc.).
-          - **Optional Catppuccin Mocha theme** (unchecked by default), **EN/RU dark UI**, regular Discord untouched, native Windows Apps & Features uninstaller (`158 KB` stub).
+          ### Recommended download: `Phoenix-Sunbird-Setup-Online.exe` (~160 KB)
+          - **Zero embedded binaries** (no Discord/Sunbird EXEs or DLLs packed inside the installer) — dramatically reduces antivirus dropper false positives on Windows 10/11.
+          - Downloads verified binaries straight from **official Discord CDN** (`stable.dl2.discordapp.net`) and **GitHub Releases** with strict **SHA-256 verification** (plus immutable `v0.8.5` `site.tar.gz` fallback using a pure .NET tar.gz reader — no `tar.exe` required).
+
+          ### Also included: `Phoenix-Sunbird-Setup.exe` (Offline full bundle)
+          - Complete single-file offline installer for slow or restricted connections (native .NET `GZipStream` extraction — works cleanly on Windows 10 & 11).
+
+          ### What's New in v2.1.0
+          - **Upgraded to official Discord Phoenix `2.0.101321`** (direct from `stable.dl2.discordapp.net`, valid Discord Inc. signature — **Krisp works natively**, third-party mirror removed).
+          - **Upgraded to Sunbird `v0.8.5`** (`2026.12.17.1810-f215d3acb`) and updated all 17 curated plugins (`fakenitro` + `message-logger` from official `sunbird-tools/plugins v0.5.1`).
+          - **Removed AV heuristic triggers in `Setup.cs`**:
+            - Replaced `WScript.Shell` COM scripting host with native `IShellLinkW` + `IPersistFile`.
+            - Replaced `cmd.exe /c ping & del` self-delete with clean in-process `MoveFileEx`.
+            - Added full PE assembly metadata (`Title`, `Description`, `Company`, `Product`, `Copyright`) and removed `Microsoft.CSharp.dll` dependency.
+            - Explicit `TLS 1.2` enabled for Windows 10 HTTPS reliability.
+          - **Supply-chain transparency**: both EXEs are built on GitHub Actions `windows-latest`, pass **10/10 `--self-test`** each, include `SHA256SUMS.txt`, and carry **GitHub Actions Build Provenance Attestations** (`gh attestation verify`).
+
+          > **Note about Windows Defender / SmartScreen:** Unsigned installers and upstream `sunbird.exe` / `phoenix.dll` (which injects into `Discord.exe` in memory) can still trigger false positives on Windows 10/11. Do **not** disable Defender globally — verify `SHA256SUMS.txt` or `gh attestation verify`, or build locally via `BUILD.cmd`.
           '@
           [System.IO.File]::WriteAllText("release-notes.md", $notes, (New-Object System.Text.UTF8Encoding($false)))
           gh release delete $env:TAG --yes 2>$null
-          gh release create $env:TAG Phoenix-Sunbird-Setup.exe SHA256SUMS.txt --title "$env:TITLE" --notes-file release-notes.md --latest
+          gh release create $env:TAG Phoenix-Sunbird-Setup-Online.exe Phoenix-Sunbird-Setup.exe SHA256SUMS.txt --title "$env:TITLE" --notes-file release-notes.md --latest

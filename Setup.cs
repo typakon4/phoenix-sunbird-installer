@@ -8,6 +8,10 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+#if ONLINE
+using System.Net;
+using System.Net.Http;
+#endif
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -19,10 +23,18 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
-[assembly: AssemblyTitle("Discord Phoenix + Sunbird Setup")]
-[assembly: AssemblyProduct("Discord Phoenix + Sunbird")]
-[assembly: AssemblyVersion("2.0.2.0")]
-[assembly: AssemblyFileVersion("2.0.2.0")]
+#if ONLINE
+[assembly: AssemblyTitle("Discord Phoenix + Sunbird Online Setup")]
+[assembly: AssemblyDescription("Open-source online bootstrapper for Discord Phoenix + Sunbird with 17 curated plugins")]
+#else
+[assembly: AssemblyTitle("Discord Phoenix + Sunbird Offline Setup")]
+[assembly: AssemblyDescription("Open-source offline Windows installer for Discord Phoenix + Sunbird with 17 curated plugins")]
+#endif
+[assembly: AssemblyCompany("Phoenix + Sunbird Installer Contributors")]
+[assembly: AssemblyProduct("Discord Phoenix + Sunbird Installer")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 typakon4 (MIT License)")]
+[assembly: AssemblyVersion("2.1.0.0")]
+[assembly: AssemblyFileVersion("2.1.0.0")]
 
 internal sealed class InstallPaths
 {
@@ -69,12 +81,128 @@ internal sealed class InstallOptions
     public string TranslateTarget = "ru";
 }
 
+internal sealed class PresetMeta
+{
+    public string PhoenixVersion;
+    public string PhoenixUrl;
+    public string PhoenixSha256;
+    public long PhoenixBytes;
+    public string SunbirdVersion;
+    public string SunbirdBuild;
+    public string SunbirdExeUrl;
+    public string SunbirdExeSha256;
+    public long SunbirdExeBytes;
+    public string SunbirdDllUrl;
+    public string SunbirdDllSha256;
+    public long SunbirdDllBytes;
+    public string SiteTarUrl;
+    public string SiteTarSha256;
+    public long SiteTarBytes;
+    public PluginInfo[] Plugins;
+}
+
+internal sealed class PluginInfo
+{
+    public string Id;
+    public string File;
+    public string Sha256;
+    public long Bytes;
+    public string Url;
+    public bool SiteFallback;
+    public string Description;
+    public string DescriptionEn;
+    public string LocalizedDesc { get { return Loc.IsRu ? Description : (string.IsNullOrEmpty(DescriptionEn) ? Description : DescriptionEn); } }
+}
+
 internal static class Loc
 {
     public static bool IsRu = string.Equals(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName, "ru", StringComparison.OrdinalIgnoreCase);
     public static string T(string ru, string en) { return IsRu ? ru : en; }
 }
 
+// Native Shell COM interop avoids invoking WScript.Shell scripting host.
+internal static class NativeShortcuts
+{
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink { }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+    interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cchMaxPath, IntPtr pfd, int fFlags);
+        void GetIDList(out IntPtr ppidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cchMaxName);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cchMaxPath);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cchMaxPath);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        void GetHotkey(out short pwHotkey);
+        void SetHotkey(short wHotkey);
+        void GetShowCmd(out int piShowCmd);
+        void SetShowCmd(int iShowCmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, int dwReserved);
+        void Resolve(IntPtr hwnd, int fFlags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("0000010B-0000-0000-C000-000000000046")]
+    interface IPersistFile
+    {
+        void GetClassID(out Guid pClassID);
+        [PreserveSig]
+        int IsDirty();
+        void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
+        void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, [MarshalAs(UnmanagedType.Bool)] bool fRemember);
+        void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
+        void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
+    }
+
+    public static void Create(string shortcutPath, string targetExe, string workingDir, string iconPath, int iconIndex, string description)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(shortcutPath));
+        var obj = new ShellLink();
+        try
+        {
+            var link = (IShellLinkW)obj;
+            link.SetPath(targetExe);
+            link.SetWorkingDirectory(workingDir);
+            link.SetDescription(description ?? "");
+            if (!string.IsNullOrEmpty(iconPath))
+                link.SetIconLocation(iconPath, iconIndex);
+            var file = (IPersistFile)obj;
+            file.Save(shortcutPath, true);
+        }
+        finally
+        {
+            if (Marshal.IsComObject(obj)) Marshal.FinalReleaseComObject(obj);
+        }
+    }
+
+    public static string ReadTarget(string shortcutPath)
+    {
+        if (!File.Exists(shortcutPath)) return null;
+        var obj = new ShellLink();
+        try
+        {
+            var file = (IPersistFile)obj;
+            file.Load(shortcutPath, 0);
+            var link = (IShellLinkW)obj;
+            var sb = new StringBuilder(1024);
+            link.GetPath(sb, sb.Capacity, IntPtr.Zero, 0);
+            return sb.ToString();
+        }
+        finally
+        {
+            if (Marshal.IsComObject(obj)) Marshal.FinalReleaseComObject(obj);
+        }
+    }
+}
+
+#if !ONLINE
 internal sealed class BundleEntry
 {
     public string Name;
@@ -88,14 +216,12 @@ internal sealed class BundleEntry
 internal sealed class SubStream : Stream
 {
     readonly Stream inner;
-    readonly long start;
     readonly long length;
     long pos;
 
     public SubStream(Stream inner, long start, long length)
     {
         this.inner = inner;
-        this.start = start;
         this.length = length;
         this.inner.Seek(start, SeekOrigin.Begin);
     }
@@ -135,17 +261,17 @@ internal sealed class OfflineBundle
 
     public static OfflineBundle Open(string path)
     {
-        Setup.Require(File.Exists(path), "Файл установщика не найден.");
+        Setup.Require(File.Exists(path), Loc.T("Файл установщика не найден.", "Installer file not found."));
         using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         {
-            Setup.Require(fs.Length > FooterSize + 1024, "Файл установщика неполный или повреждён.");
+            Setup.Require(fs.Length > FooterSize + 1024, Loc.T("Файл установщика неполный или повреждён.", "Installer file is incomplete or corrupted."));
             fs.Seek(fs.Length - FooterSize, SeekOrigin.Begin);
             var footer = new byte[FooterSize];
             int got = fs.Read(footer, 0, FooterSize);
-            Setup.Require(got == FooterSize, "Не удалось прочитать заголовок офлайн-архива.");
+            Setup.Require(got == FooterSize, Loc.T("Не удалось прочитать заголовок офлайн-архива.", "Failed to read offline archive footer."));
 
             for (int i = 0; i < 8; i++)
-                Setup.Require(footer[i] == Magic[i], "Внутри EXE нет офлайн-пакета. Пересоберите установщик через BUILD.cmd.");
+                Setup.Require(footer[i] == Magic[i], Loc.T("Внутри EXE нет офлайн-пакета. Пересоберите установщик через BUILD.cmd.", "No offline payload inside EXE. Rebuild with BUILD.cmd."));
 
             long payloadStart = BitConverter.ToInt64(footer, 8);
             long tocStart = BitConverter.ToInt64(footer, 16);
@@ -154,9 +280,9 @@ internal sealed class OfflineBundle
             Array.Copy(footer, 32, expectedTocHash, 0, 32);
 
             Setup.Require(payloadStart > 1024 && tocStart >= payloadStart && tocLength > 2 && tocLength < 10 * 1024 * 1024,
-                "Офлайн-пакет повреждён (некорректная структура).");
+                Loc.T("Офлайн-пакет повреждён (некорректная структура).", "Offline bundle is corrupted (invalid layout)."));
             Setup.Require(tocStart + tocLength + FooterSize == fs.Length,
-                "Офлайн-пакет усечён или повреждён. Скачайте установщик заново.");
+                Loc.T("Офлайн-пакет усечён или повреждён. Скачайте установщик заново.", "Offline bundle is truncated or corrupted. Re-download the installer."));
 
             fs.Seek(tocStart, SeekOrigin.Begin);
             var tocBytes = new byte[tocLength];
@@ -164,18 +290,18 @@ internal sealed class OfflineBundle
             while (totalRead < tocBytes.Length)
             {
                 int n = fs.Read(tocBytes, totalRead, tocBytes.Length - totalRead);
-                Setup.Require(n > 0, "Неожиданный конец файла при чтении оглавления.");
+                Setup.Require(n > 0, Loc.T("Неожиданный конец файла при чтении оглавления.", "Unexpected EOF while reading bundle index."));
                 totalRead += n;
             }
 
             using (var sha = SHA256.Create())
             {
                 var actualHash = sha.ComputeHash(tocBytes);
-                Setup.Require(actualHash.SequenceEqual(expectedTocHash), "Контрольная сумма оглавления не совпала. Файл повреждён.");
+                Setup.Require(actualHash.SequenceEqual(expectedTocHash), Loc.T("Контрольная сумма оглавления не совпала. Файл повреждён.", "Bundle index checksum mismatch."));
             }
 
             var meta = Setup.Json.Deserialize<Dictionary<string, object>>(Encoding.UTF8.GetString(tocBytes));
-            Setup.Require(Convert.ToInt32(meta["format"]) == 2, "Неподдерживаемый формат офлайн-пакета.");
+            Setup.Require(Convert.ToInt32(meta["format"]) == 3, Loc.T("Неподдерживаемый формат офлайн-пакета.", "Unsupported offline bundle format."));
 
             var bundle = new OfflineBundle {
                 BundlePath = path,
@@ -196,7 +322,7 @@ internal sealed class OfflineBundle
                     Sha256 = (string)item["sha256"]
                 };
                 Setup.Require(entry.Offset >= 0 && entry.StoredSize >= 0 && payloadStart + entry.Offset + entry.StoredSize <= tocStart,
-                    "Повреждённое смещение ресурса: " + entry.Name);
+                    "Invalid entry offset: " + entry.Name);
                 bundle.Entries[entry.Name] = entry;
             }
             return bundle;
@@ -206,48 +332,12 @@ internal sealed class OfflineBundle
     public void ExtractEntry(string name, string targetPath, CancellationToken token, Action<long, long> progress)
     {
         BundleEntry entry;
-        Setup.Require(Entries.TryGetValue(name, out entry), "В пакете отсутствует файл: " + name);
-        Directory.CreateDirectory(Path.GetDirectoryName(targetPath));
-
-        string partial = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        Setup.Require(Entries.TryGetValue(name, out entry), "Missing bundle entry: " + name);
+        using (var fs = new FileStream(BundlePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var sub = new SubStream(fs, PayloadStart + entry.Offset, entry.StoredSize))
+        using (var input = entry.Gzip ? (Stream)new GZipStream(sub, CompressionMode.Decompress) : sub)
         {
-            string actualSha;
-            using (var fs = new FileStream(BundlePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (var sub = new SubStream(fs, PayloadStart + entry.Offset, entry.StoredSize))
-            using (var input = entry.Gzip ? (Stream)new GZipStream(sub, CompressionMode.Decompress) : sub)
-            using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            using (var sha = SHA256.Create())
-            {
-                var buffer = new byte[512 * 1024];
-                long written = 0;
-                int count;
-                while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
-                {
-                    token.ThrowIfCancellationRequested();
-                    written += count;
-                    Setup.Require(written <= entry.RawSize, "Размер распакованного файла превысил ожидаемый: " + name);
-                    sha.TransformBlock(buffer, 0, count, null, 0);
-                    output.Write(buffer, 0, count);
-                    if (progress != null) progress(written, entry.RawSize);
-                }
-                Setup.Require(written == entry.RawSize, "Файл распакован не полностью: " + name);
-                sha.TransformFinalBlock(new byte[0], 0, 0);
-                actualSha = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
-            }
-
-            Setup.Require(string.Equals(actualSha, entry.Sha256, StringComparison.OrdinalIgnoreCase),
-                "Проверка целостности SHA-256 не пройдена для " + name + ". Установщик повреждён.");
-
-            if (File.Exists(targetPath)) File.Replace(partial, targetPath, null);
-            else File.Move(partial, targetPath);
-        }
-        finally
-        {
-            if (File.Exists(partial))
-            {
-                try { File.Delete(partial); } catch { }
-            }
+            Setup.CopyStreamChecked(input, targetPath, entry.Sha256, entry.RawSize, token, progress);
         }
     }
 
@@ -267,10 +357,10 @@ internal sealed class OfflineBundle
                 {
                     int toRead = (int)Math.Min(buffer.Length, remaining);
                     int got = src.Read(buffer, 0, toRead);
-                    Setup.Require(got > 0, "Не удалось записать деинсталлятор.");
+                    Setup.Require(got > 0, "Failed to write uninstaller.");
                     if (first)
                     {
-                        Setup.Require(got >= 2 && buffer[0] == (byte)'M' && buffer[1] == (byte)'Z', "Некорректный PE-заголовок установщика.");
+                        Setup.Require(got >= 2 && buffer[0] == (byte)'M' && buffer[1] == (byte)'Z', "Invalid PE header.");
                         first = false;
                     }
                     dst.Write(buffer, 0, got);
@@ -282,33 +372,31 @@ internal sealed class OfflineBundle
         }
         finally
         {
-            if (File.Exists(temp))
-            {
-                try { File.Delete(temp); } catch { }
-            }
+            if (File.Exists(temp)) { try { File.Delete(temp); } catch { } }
         }
     }
 }
-
-internal sealed class PluginInfo
-{
-    public string Id;
-    public string File;
-    public string Sha256;
-    public long Bytes;
-    public string Description;
-    public string DescriptionEn;
-    public string LocalizedDesc { get { return Loc.IsRu ? Description : (string.IsNullOrEmpty(DescriptionEn) ? Description : DescriptionEn); } }
-}
+#endif
 
 internal static class Setup
 {
-    internal const string PhoenixVersion = "0.1.0.2498";
-    internal const string SunbirdVersion = "0.8.0";
     internal const string UninstallRegKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoenixSunbird";
     internal const string RunRegKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     internal const string ShortcutName = "Discord Phoenix.lnk";
+    internal const string CleanupFileName = "PhoenixSunbird-Uninstall-Cleanup.exe";
     internal static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+
+    internal static readonly PresetMeta Meta = LoadPresetMeta();
+    internal static string PhoenixVersion { get { return Meta.PhoenixVersion; } }
+    internal static string SunbirdVersion { get { return Meta.SunbirdVersion; } }
+#if ONLINE
+    internal static readonly bool IsOnlineBuild = true;
+#else
+    internal static readonly bool IsOnlineBuild = false;
+#endif
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool MoveFileEx(string lpExistingFileName, string lpNewFileName, int dwFlags);
 
     internal static string Self { get { return Assembly.GetExecutingAssembly().Location; } }
 
@@ -333,35 +421,290 @@ internal static class Setup
             return reader.ReadToEnd();
     }
 
-    internal static PluginInfo[] LoadPluginsMeta()
+    static PresetMeta LoadPresetMeta()
     {
         var preset = Json.Deserialize<Dictionary<string, object>>(TextResource("Preset"));
-        var list = new List<PluginInfo>();
+        var refs = (Dictionary<string, object>)preset["reference_versions"];
+        var plugins = new List<PluginInfo>();
         foreach (Dictionary<string, object> item in (System.Collections.IEnumerable)preset["plugin_artifacts"])
         {
-            list.Add(new PluginInfo {
+            plugins.Add(new PluginInfo {
                 Id = (string)item["id"],
                 File = (string)item["file"],
                 Sha256 = (string)item["sha256"],
                 Bytes = Convert.ToInt64(item["bytes"]),
+                Url = item.ContainsKey("url") ? (string)item["url"] : null,
+                SiteFallback = item.ContainsKey("site_fallback") && Convert.ToBoolean(item["site_fallback"]),
                 Description = item.ContainsKey("desc") ? (string)item["desc"] : "",
                 DescriptionEn = item.ContainsKey("desc_en") ? (string)item["desc_en"] : ""
             });
         }
-        Require(list.Count == 17, "В профиле должно быть ровно 17 плагинов.");
-        return list.ToArray();
+        Require(plugins.Count == 17, "Expected exactly 17 plugins in preset.json.");
+        return new PresetMeta {
+            PhoenixVersion = (string)refs["phoenix"],
+            PhoenixUrl = (string)refs["phoenix_url"],
+            PhoenixSha256 = (string)refs["phoenix_sha256"],
+            PhoenixBytes = Convert.ToInt64(refs["phoenix_bytes"]),
+            SunbirdVersion = (string)refs["sunbird"],
+            SunbirdBuild = (string)refs["sunbird_build"],
+            SunbirdExeUrl = (string)refs["sunbird_exe_url"],
+            SunbirdExeSha256 = (string)refs["sunbird_exe_sha256"],
+            SunbirdExeBytes = Convert.ToInt64(refs["sunbird_exe_bytes"]),
+            SunbirdDllUrl = (string)refs["sunbird_dll_url"],
+            SunbirdDllSha256 = (string)refs["sunbird_dll_sha256"],
+            SunbirdDllBytes = Convert.ToInt64(refs["sunbird_dll_bytes"]),
+            SiteTarUrl = (string)refs["site_tar_url"],
+            SiteTarSha256 = (string)refs["site_tar_sha256"],
+            SiteTarBytes = Convert.ToInt64(refs["site_tar_bytes"]),
+            Plugins = plugins.ToArray()
+        };
     }
+
+    internal static PluginInfo[] LoadPluginsMeta() { return Meta.Plugins; }
 
     internal static void RejectLinks(string path)
     {
         if (string.IsNullOrEmpty(path)) return;
         for (var dir = new DirectoryInfo(Path.GetFullPath(path)); dir != null; dir = dir.Parent)
-            if (dir.Exists) Require((dir.Attributes & FileAttributes.ReparsePoint) == 0, "Установка через символическую ссылку не поддерживается: " + dir.FullName);
+            if (dir.Exists) Require((dir.Attributes & FileAttributes.ReparsePoint) == 0, "Symlink/junction paths are not supported: " + dir.FullName);
     }
+
+    internal static string SafeRelativePath(string rootDir, string relUnixPath)
+    {
+        Require(!string.IsNullOrEmpty(relUnixPath) && !relUnixPath.StartsWith("/") && !relUnixPath.StartsWith("\\"),
+            "Archive contains an invalid absolute path.");
+        string fullRoot = Path.GetFullPath(rootDir).TrimEnd('\\') + "\\";
+        string fullDest = Path.GetFullPath(Path.Combine(rootDir, relUnixPath.Replace('/', Path.DirectorySeparatorChar)));
+        Require(fullDest.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase),
+            "Archive contains path outside install directory: " + relUnixPath);
+        return fullDest;
+    }
+
+    internal static void CopyStreamChecked(Stream input, string targetPath, string expectedSha256, long expectedSize, CancellationToken token, Action<long, long> progress)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(targetPath));
+        string partial = targetPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            string actualSha;
+            using (var output = new FileStream(partial, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var sha = SHA256.Create())
+            {
+                var buffer = new byte[256 * 1024];
+                long written = 0;
+                int count;
+                while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    written += count;
+                    Require(written <= expectedSize, "File size exceeded expected limit: " + Path.GetFileName(targetPath));
+                    sha.TransformBlock(buffer, 0, count, null, 0);
+                    output.Write(buffer, 0, count);
+                    if (progress != null) progress(written, expectedSize);
+                }
+                Require(written == expectedSize, "File size mismatch (incomplete stream): " + Path.GetFileName(targetPath));
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                actualSha = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+            }
+
+            Require(string.Equals(actualSha, expectedSha256, StringComparison.OrdinalIgnoreCase),
+                "SHA-256 verification failed for " + Path.GetFileName(targetPath) + ".");
+
+            if (File.Exists(targetPath)) File.Replace(partial, targetPath, null);
+            else File.Move(partial, targetPath);
+        }
+        finally
+        {
+            if (File.Exists(partial))
+            {
+                try { File.Delete(partial); } catch { }
+            }
+        }
+    }
+
+    // Pure managed GZip + POSIX tar extractor (zero external tar.exe dependency on Windows 10/11).
+    internal static int ExtractTarGzSelected(string tarGzPath, IDictionary<string, string> entryToDest, CancellationToken token)
+    {
+        int extracted = 0;
+        var header = new byte[512];
+        var discard = new byte[65536];
+        string pendingLongName = null;
+
+        using (var fs = File.OpenRead(tarGzPath))
+        using (var gz = new GZipStream(fs, CompressionMode.Decompress))
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                int got = ReadExactOrZero(gz, header, 512);
+                if (got == 0) break;
+                Require(got == 512, "Truncated tar header.");
+
+                bool allZero = true;
+                for (int i = 0; i < 512; i++) { if (header[i] != 0) { allZero = false; break; } }
+                if (allZero) break;
+
+                string name = ReadTarString(header, 0, 100);
+                string magic = ReadTarString(header, 257, 6);
+                string prefix = magic.StartsWith("ustar", StringComparison.Ordinal) ? ReadTarString(header, 345, 155) : "";
+                string fullName = pendingLongName ?? (string.IsNullOrEmpty(prefix) ? name : (prefix + "/" + name));
+                pendingLongName = null;
+                byte typeFlag = header[156];
+                long size = ParseTarOctal(header, 124, 12);
+                long pad = (512 - (size % 512)) % 512;
+
+                if (typeFlag == (byte)'L')
+                {
+                    var nameBytes = new byte[size];
+                    int read = ReadExactOrZero(gz, nameBytes, (int)size);
+                    Require(read == size, "Truncated GNU longname entry.");
+                    pendingLongName = Encoding.UTF8.GetString(nameBytes).TrimEnd('\0');
+                    SkipBytes(gz, pad, discard);
+                    continue;
+                }
+
+                string normalized = fullName.Replace('\\', '/');
+                if (normalized.StartsWith("./", StringComparison.Ordinal)) normalized = normalized.Substring(2);
+
+                string dest;
+                if ((typeFlag == (byte)'0' || typeFlag == 0) && entryToDest.TryGetValue(normalized, out dest))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    using (var outFs = File.Create(dest))
+                    {
+                        long remaining = size;
+                        while (remaining > 0)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            int chunk = (int)Math.Min(discard.Length, remaining);
+                            int n = gz.Read(discard, 0, chunk);
+                            Require(n > 0, "Unexpected EOF inside tar entry: " + normalized);
+                            outFs.Write(discard, 0, n);
+                            remaining -= n;
+                        }
+                    }
+                    extracted++;
+                }
+                else
+                {
+                    SkipBytes(gz, size, discard);
+                }
+                SkipBytes(gz, pad, discard);
+            }
+        }
+        return extracted;
+    }
+
+    static int ReadExactOrZero(Stream s, byte[] buf, int count)
+    {
+        int total = 0;
+        while (total < count)
+        {
+            int n = s.Read(buf, total, count - total);
+            if (n == 0) return total;
+            total += n;
+        }
+        return total;
+    }
+
+    static void SkipBytes(Stream s, long count, byte[] scratch)
+    {
+        long remaining = count;
+        while (remaining > 0)
+        {
+            int chunk = (int)Math.Min(scratch.Length, remaining);
+            int n = s.Read(scratch, 0, chunk);
+            Require(n > 0, "Unexpected EOF while skipping tar data.");
+            remaining -= n;
+        }
+    }
+
+    static string ReadTarString(byte[] header, int offset, int length)
+    {
+        int end = offset;
+        int limit = offset + length;
+        while (end < limit && header[end] != 0) end++;
+        return Encoding.UTF8.GetString(header, offset, end - offset);
+    }
+
+    static long ParseTarOctal(byte[] header, int offset, int length)
+    {
+        string s = ReadTarString(header, offset, length).Trim();
+        if (string.IsNullOrEmpty(s)) return 0;
+        return Convert.ToInt64(s, 8);
+    }
+
+#if ONLINE
+    static HttpClient CreateHttpClient()
+    {
+        ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+        var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+        client.Timeout = TimeSpan.FromMinutes(10);
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("Phoenix-Sunbird-Installer/2.1.0");
+        return client;
+    }
+
+    static async Task<HttpResponseMessage> GetHttpsAsync(HttpClient client, string url, CancellationToken token)
+    {
+        var uri = new Uri(url);
+        for (int hop = 0; hop < 8; hop++)
+        {
+            Require(string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase), "Only HTTPS downloads are allowed.");
+            var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            int code = (int)response.StatusCode;
+            if (code >= 300 && code < 400 && response.Headers.Location != null)
+            {
+                var next = new Uri(uri, response.Headers.Location);
+                response.Dispose();
+                uri = next;
+                continue;
+            }
+            try { response.EnsureSuccessStatusCode(); return response; }
+            catch { response.Dispose(); throw; }
+        }
+        throw new IOException("Too many HTTPS redirects.");
+    }
+
+    internal static void DownloadChecked(HttpClient client, string url, string destPath, string expectedSha256, long expectedSize, CancellationToken token, Action<long, long> progress)
+    {
+        using (var response = GetHttpsAsync(client, url, token).GetAwaiter().GetResult())
+        using (var input = response.Content.ReadAsStreamAsync().GetAwaiter().GetResult())
+        using (token.Register(() => { try { input.Dispose(); } catch { } }))
+        {
+            try
+            {
+                CopyStreamChecked(input, destPath, expectedSha256, expectedSize, token, progress);
+            }
+            catch (IOException) { token.ThrowIfCancellationRequested(); throw; }
+            catch (ObjectDisposedException) { token.ThrowIfCancellationRequested(); throw; }
+        }
+    }
+#endif
 
     internal static bool IsInstalled(InstallPaths paths)
     {
         return File.Exists(paths.SunbirdExe) && File.Exists(paths.PhoenixExe);
+    }
+
+    internal static string GetCleanupMoveTarget(string currentExePath, InstallPaths paths)
+    {
+        string tempDir = Path.GetTempPath();
+        string curRoot = Path.GetPathRoot(Path.GetFullPath(currentExePath));
+        string tempRoot = Path.GetPathRoot(Path.GetFullPath(tempDir));
+        if (string.Equals(curRoot, tempRoot, StringComparison.OrdinalIgnoreCase))
+            return Path.Combine(tempDir, CleanupFileName);
+        return Path.Combine(paths.LocalAppData, CleanupFileName);
+    }
+
+    static void CleanupStaleUninstaller(InstallPaths paths)
+    {
+        foreach (var candidate in new[] {
+            Path.Combine(Path.GetTempPath(), CleanupFileName),
+            Path.Combine(paths.LocalAppData, CleanupFileName)
+        })
+        {
+            try { if (File.Exists(candidate)) File.Delete(candidate); } catch { }
+        }
     }
 
     internal static Process[] FindRunningProcesses(InstallPaths paths)
@@ -428,60 +771,12 @@ internal static class Setup
         Thread.Sleep(250);
     }
 
-    internal static string SafeRelativePath(string rootDir, string relUnixPath)
-    {
-        Require(!string.IsNullOrEmpty(relUnixPath) && !relUnixPath.StartsWith("/") && !relUnixPath.StartsWith("\\"),
-            "Архив содержит недопустимый абсолютный путь.");
-        string fullRoot = Path.GetFullPath(rootDir).TrimEnd('\\') + "\\";
-        string fullDest = Path.GetFullPath(Path.Combine(rootDir, relUnixPath.Replace('/', Path.DirectorySeparatorChar)));
-        Require(fullDest.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase),
-            "Архив содержит недопустимый путь вне папки установки: " + relUnixPath);
-        return fullDest;
-    }
-
-    internal static void ExtractPhoenixAppFiles(OfflineBundle bundle, string targetDir, CancellationToken token, Action<int, string> report, int startPct, int endPct)
-    {
-        var appEntries = bundle.Entries.Values
-            .Where(e => e.Name.StartsWith("app/", StringComparison.OrdinalIgnoreCase))
-            .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        Require(appEntries.Length > 0, Loc.T("В пакете отсутствуют файлы клиента Discord Phoenix.", "Discord Phoenix client files are missing from bundle."));
-
-        Directory.CreateDirectory(targetDir);
-        long totalBytes = Math.Max(1, appEntries.Sum(e => e.RawSize));
-        long completedBefore = 0;
-        long lastReportedMb = -1;
-
-        for (int i = 0; i < appEntries.Length; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            var entry = appEntries[i];
-            string rel = entry.Name.Substring(4);
-            string dest = SafeRelativePath(targetDir, rel);
-            long baseBytes = completedBefore;
-
-            bundle.ExtractEntry(entry.Name, dest, token, (done, size) => {
-                long cur = baseBytes + done;
-                long mb = cur / (1024 * 1024);
-                if (mb != lastReportedMb)
-                {
-                    lastReportedMb = mb;
-                    int pct = startPct + (int)(cur * (endPct - startPct) / totalBytes);
-                    report(pct, string.Format(
-                        Loc.T("Распаковка Discord Phoenix… ({0} / {1} МБ)", "Extracting Discord Phoenix… ({0} / {1} MB)"),
-                        mb, totalBytes / (1024 * 1024)));
-                }
-            });
-            completedBefore += entry.RawSize;
-        }
-    }
-
     internal static void WriteAtomic(string path, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         RejectLinks(Path.GetDirectoryName(path));
         Require(!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0,
-            "Файл является символической ссылкой и не будет перезаписан: " + path);
+            "Refusing to overwrite symbolic link: " + path);
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -595,30 +890,9 @@ internal static class Setup
         WriteAtomic(confPath, new UTF8Encoding(false).GetBytes(sb.ToString()));
     }
 
-    internal static void ApplyPluginsAndSettings(
-        string sunbirdHome,
-        OfflineBundle bundle,
-        bool enableCatppuccin,
-        string translateTarget,
-        CancellationToken token,
-        Action<int, string> report,
-        int startPct,
-        int endPct)
+    internal static void ApplyPluginConfig(string sunbirdHome, PluginInfo[] plugins, bool enableCatppuccin, string translateTarget)
     {
-        var plugins = LoadPluginsMeta();
-        string pluginsDir = Path.Combine(sunbirdHome, "plugins");
-        Directory.CreateDirectory(pluginsDir);
-
-        for (int i = 0; i < plugins.Length; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            var p = plugins[i];
-            string target = Path.Combine(pluginsDir, p.File);
-            int pct = startPct + (i * (endPct - startPct) / plugins.Length);
-            report(pct, Loc.T("Установка плагинов… (", "Installing plugins… (") + (i + 1) + " / " + plugins.Length + ": " + p.Id + ")");
-            bundle.ExtractEntry("plugins/" + p.File, target, token, null);
-        }
-
+        Directory.CreateDirectory(sunbirdHome);
         string jsonPath = Path.Combine(sunbirdHome, "plugins.json");
         byte[] oldBytes = File.Exists(jsonPath) ? File.ReadAllBytes(jsonPath) : null;
         Dictionary<string, object> root;
@@ -673,13 +947,9 @@ internal static class Setup
             if (force || !sec.ContainsKey(key)) sec[key] = val;
         };
 
-        // Optional Catppuccin Mocha theme (unchecked by default)
         if (enableCatppuccin)
-        {
             setOpt("desktop-themes", "theme", "Catppuccin Mocha", true);
-        }
 
-        // Curated plugin settings matching owner's working setup (safe defaults, no personal data)
         setOpt("no-telemetry", "science", true, false);
         setOpt("no-telemetry", "metrics", true, false);
 
@@ -732,47 +1002,35 @@ internal static class Setup
         WriteAtomic(jsonPath, new UTF8Encoding(false).GetBytes(formatted));
     }
 
-    internal static void CreateShortcut(string shortcutPath, string targetExe, string workingDir, string iconLocation, string description)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(shortcutPath));
-        dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-        dynamic link = shell.CreateShortcut(shortcutPath);
-        link.TargetPath = targetExe;
-        link.WorkingDirectory = workingDir;
-        link.IconLocation = iconLocation;
-        link.Description = description;
-        link.Save();
-    }
-
     internal static void RemoveShortcutIfOwned(string shortcutPath, string expectedTarget)
     {
         if (!File.Exists(shortcutPath)) return;
         try
         {
-            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
-            dynamic link = shell.CreateShortcut(shortcutPath);
-            string target = (string)link.TargetPath;
-            if (string.Equals(Path.GetFullPath(target), Path.GetFullPath(expectedTarget), StringComparison.OrdinalIgnoreCase))
+            string target = NativeShortcuts.ReadTarget(shortcutPath);
+            if (!string.IsNullOrEmpty(target) &&
+                string.Equals(Path.GetFullPath(target), Path.GetFullPath(expectedTarget), StringComparison.OrdinalIgnoreCase))
+            {
                 File.Delete(shortcutPath);
+            }
         }
         catch { }
     }
 
     internal static void RegisterWindowsIntegration(InstallPaths paths, InstallOptions opts)
     {
-        string iconLoc = paths.PhoenixExe + ",0";
-        CreateShortcut(
+        string iconPath = File.Exists(paths.PhoenixExe) ? paths.PhoenixExe : paths.UninstallerExe;
+        NativeShortcuts.Create(
             Path.Combine(paths.StartMenuDir, ShortcutName),
             paths.SunbirdExe,
             paths.SunbirdDir,
-            iconLoc,
+            iconPath,
+            0,
             "Discord Phoenix + Sunbird");
 
         string desktopLnk = Path.Combine(paths.DesktopDir, ShortcutName);
         if (opts.CreateDesktopShortcut)
-        {
-            CreateShortcut(desktopLnk, paths.SunbirdExe, paths.SunbirdDir, iconLoc, "Discord Phoenix + Sunbird");
-        }
+            NativeShortcuts.Create(desktopLnk, paths.SunbirdExe, paths.SunbirdDir, iconPath, 0, "Discord Phoenix + Sunbird");
 
         if (!paths.WriteRegistry) return;
 
@@ -796,8 +1054,8 @@ internal static class Setup
             {
                 uninstKey.SetValue("DisplayName", "Discord Phoenix + Sunbird");
                 uninstKey.SetValue("DisplayVersion", PhoenixVersion + " / " + SunbirdVersion);
-                uninstKey.SetValue("Publisher", "Phoenix + Sunbird Friends Pack");
-                uninstKey.SetValue("DisplayIcon", iconLoc);
+                uninstKey.SetValue("Publisher", "Phoenix + Sunbird Installer Contributors");
+                uninstKey.SetValue("DisplayIcon", iconPath + ",0");
                 uninstKey.SetValue("InstallLocation", paths.PhoenixRoot);
                 uninstKey.SetValue("UninstallString", Quote(paths.UninstallerExe) + " --uninstall");
                 uninstKey.SetValue("NoModify", 1, RegistryValueKind.DWord);
@@ -807,6 +1065,7 @@ internal static class Setup
         }
     }
 
+#if !ONLINE
     internal static void SwapDirectoryAtomic(string stagedDir, string finalDir)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(finalDir));
@@ -834,7 +1093,44 @@ internal static class Setup
         }
     }
 
-    internal static void Install(
+    internal static void ExtractPhoenixAppFiles(OfflineBundle bundle, string targetDir, CancellationToken token, Action<int, string> report, int startPct, int endPct)
+    {
+        var appEntries = bundle.Entries.Values
+            .Where(e => e.Name.StartsWith("app/", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        Require(appEntries.Length > 0, Loc.T("В пакете отсутствуют файлы клиента Discord Phoenix.", "Discord Phoenix client files are missing from bundle."));
+
+        Directory.CreateDirectory(targetDir);
+        long totalBytes = Math.Max(1, appEntries.Sum(e => e.RawSize));
+        long completedBefore = 0;
+        long lastReportedMb = -1;
+
+        for (int i = 0; i < appEntries.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var entry = appEntries[i];
+            string rel = entry.Name.Substring(4);
+            string dest = SafeRelativePath(targetDir, rel);
+            long baseBytes = completedBefore;
+
+            bundle.ExtractEntry(entry.Name, dest, token, (done, size) => {
+                long cur = baseBytes + done;
+                long mb = cur / (1024 * 1024);
+                if (mb != lastReportedMb)
+                {
+                    lastReportedMb = mb;
+                    int pct = startPct + (int)(cur * (endPct - startPct) / totalBytes);
+                    report(pct, string.Format(
+                        Loc.T("Распаковка Discord Phoenix… ({0} / {1} МБ)", "Extracting Discord Phoenix… ({0} / {1} MB)"),
+                        mb, totalBytes / (1024 * 1024)));
+                }
+            });
+            completedBefore += entry.RawSize;
+        }
+    }
+
+    internal static bool Install(
         string bundleExe,
         InstallPaths paths,
         InstallOptions opts,
@@ -846,6 +1142,7 @@ internal static class Setup
         RejectLinks(paths.PhoenixRoot);
         RejectLinks(paths.SunbirdDir);
         Directory.CreateDirectory(paths.LocalAppData);
+        CleanupStaleUninstaller(paths);
 
         long freeBytes = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(paths.LocalAppData))).AvailableFreeSpace;
         Require(freeBytes >= 1000L * 1024 * 1024,
@@ -877,6 +1174,7 @@ internal static class Setup
             bundle.ExtractEntry("sunbird.exe", paths.SunbirdExe, token, null);
             bundle.ExtractEntry("phoenix.dll", Path.Combine(paths.SunbirdDir, "phoenix.dll"), token, null);
             bundle.ExtractEntry("version.txt", Path.Combine(paths.SunbirdDir, "version.txt"), token, null);
+            WriteAtomic(Path.Combine(paths.SunbirdDir, "discord.txt"), new UTF8Encoding(false).GetBytes(paths.PhoenixApp));
             bundle.WriteUninstallerStub(paths.UninstallerExe);
 
             token.ThrowIfCancellationRequested();
@@ -885,13 +1183,25 @@ internal static class Setup
 
             if (opts.InstallPlugins)
             {
-                ApplyPluginsAndSettings(paths.SunbirdHome, bundle, opts.EnableCatppuccin, opts.TranslateTarget, token, report, 88, 96);
+                var plugins = LoadPluginsMeta();
+                string pluginsDir = Path.Combine(paths.SunbirdHome, "plugins");
+                Directory.CreateDirectory(pluginsDir);
+                for (int i = 0; i < plugins.Length; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var p = plugins[i];
+                    int pct = 88 + (i * 8 / plugins.Length);
+                    report(pct, Loc.T("Установка плагинов… (", "Installing plugins… (") + (i + 1) + " / " + plugins.Length + ": " + p.Id + ")");
+                    bundle.ExtractEntry("plugins/" + p.File, Path.Combine(pluginsDir, p.File), token, null);
+                }
+                ApplyPluginConfig(paths.SunbirdHome, plugins, opts.EnableCatppuccin, opts.TranslateTarget);
             }
 
             token.ThrowIfCancellationRequested();
             report(97, Loc.T("Создание ярлыков и регистрация в Windows…", "Creating shortcuts & registering uninstaller…"));
             RegisterWindowsIntegration(paths, opts);
             report(100, Loc.T("Установка успешно завершена!", "Installation complete!"));
+            return true;
         }
         finally
         {
@@ -901,8 +1211,171 @@ internal static class Setup
             }
         }
     }
+#else
+    internal static bool Install(
+        string selfExe,
+        InstallPaths paths,
+        InstallOptions opts,
+        CancellationToken token,
+        Action<int, string> report)
+    {
+        token.ThrowIfCancellationRequested();
+        RejectLinks(paths.LocalAppData);
+        RejectLinks(paths.PhoenixRoot);
+        RejectLinks(paths.SunbirdDir);
+        Directory.CreateDirectory(paths.LocalAppData);
+        CleanupStaleUninstaller(paths);
 
-    internal static void Uninstall(InstallPaths paths, bool removeUserData)
+        long freeBytes = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(paths.LocalAppData))).AvailableFreeSpace;
+        Require(freeBytes >= 1000L * 1024 * 1024,
+            Loc.T("Недостаточно свободного места на диске (требуется минимум 1 ГБ).", "Not enough free disk space (at least 1 GB required)."));
+
+        string work = Path.Combine(paths.LocalAppData, ".PhoenixSetup-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(work);
+        try
+        {
+            Directory.CreateDirectory(paths.SunbirdDir);
+            using (var client = CreateHttpClient())
+            {
+                report(5, Loc.T("Загрузка Sunbird ", "Downloading Sunbird ") + SunbirdVersion + " (sunbird.exe)…");
+                DownloadChecked(client, Meta.SunbirdExeUrl, paths.SunbirdExe, Meta.SunbirdExeSha256, Meta.SunbirdExeBytes, token, null);
+
+                long lastMb = -1;
+                DownloadChecked(client, Meta.SunbirdDllUrl, Path.Combine(paths.SunbirdDir, "phoenix.dll"), Meta.SunbirdDllSha256, Meta.SunbirdDllBytes, token, (done, total) => {
+                    long mb = done / (1024 * 1024);
+                    if (mb != lastMb)
+                    {
+                        lastMb = mb;
+                        int pct = 10 + (int)(done * 45 / Math.Max(1, total));
+                        report(pct, string.Format(Loc.T("Загрузка phoenix.dll… ({0} / {1} МБ)", "Downloading phoenix.dll… ({0} / {1} MB)"), mb, total / (1024 * 1024)));
+                    }
+                });
+
+                WriteAtomic(Path.Combine(paths.SunbirdDir, "version.txt"), new UTF8Encoding(false).GetBytes(Meta.SunbirdBuild + "\n"));
+                WriteAtomic(Path.Combine(paths.SunbirdDir, "discord.txt"), new UTF8Encoding(false).GetBytes(paths.PhoenixApp));
+                File.Copy(selfExe, paths.UninstallerExe, true);
+
+                report(58, Loc.T("Настройка Sunbird…", "Configuring Sunbird…"));
+                WriteLauncherConf(paths.SunbirdHome, opts.AutoStart);
+
+                if (opts.InstallPlugins)
+                {
+                    var plugins = LoadPluginsMeta();
+                    string pluginsDir = Path.Combine(paths.SunbirdHome, "plugins");
+                    Directory.CreateDirectory(pluginsDir);
+                    var fallbackNeeded = new List<PluginInfo>();
+
+                    for (int i = 0; i < plugins.Length; i++)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        var p = plugins[i];
+                        int pct = 60 + (i * 22 / plugins.Length);
+                        report(pct, Loc.T("Загрузка плагинов… (", "Downloading plugins… (") + (i + 1) + " / " + plugins.Length + ": " + p.Id + ")");
+                        string dest = Path.Combine(pluginsDir, p.File);
+                        try
+                        {
+                            Require(!string.IsNullOrEmpty(p.Url), "Missing plugin URL: " + p.Id);
+                            DownloadChecked(client, p.Url, dest, p.Sha256, p.Bytes, token, null);
+                        }
+                        catch (Exception)
+                        {
+                            if (!p.SiteFallback || token.IsCancellationRequested) throw;
+                            fallbackNeeded.Add(p);
+                        }
+                    }
+
+                    if (fallbackNeeded.Count > 0)
+                    {
+                        string siteTar = Path.Combine(work, "site.tar.gz");
+                        long siteMb = -1;
+                        DownloadChecked(client, Meta.SiteTarUrl, siteTar, Meta.SiteTarSha256, Meta.SiteTarBytes, token, (done, total) => {
+                            long mb = done / (1024 * 1024);
+                            if (mb != siteMb)
+                            {
+                                siteMb = mb;
+                                report(83, string.Format(Loc.T("Загрузка архива плагинов… ({0} / {1} МБ)", "Downloading pinned plugin archive… ({0} / {1} MB)"), mb, total / (1024 * 1024)));
+                            }
+                        });
+                        var stageMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        var mapToPlugin = new Dictionary<string, PluginInfo>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var p in fallbackNeeded)
+                        {
+                            string stageFile = Path.Combine(work, p.File);
+                            stageMap["plugins/" + p.File] = stageFile;
+                            mapToPlugin[p.File] = p;
+                        }
+                        int got = ExtractTarGzSelected(siteTar, stageMap, token);
+                        Require(got == fallbackNeeded.Count, "Failed to extract all fallback plugins from site.tar.gz.");
+                        foreach (var p in fallbackNeeded)
+                        {
+                            string stageFile = Path.Combine(work, p.File);
+                            Require(HashFile(stageFile) == p.Sha256, "SHA-256 mismatch for extracted plugin: " + p.Id);
+                            using (var fs = File.OpenRead(stageFile))
+                                CopyStreamChecked(fs, Path.Combine(pluginsDir, p.File), p.Sha256, p.Bytes, token, null);
+                        }
+                    }
+
+                    ApplyPluginConfig(paths.SunbirdHome, plugins, opts.EnableCatppuccin, opts.TranslateTarget);
+                }
+            }
+
+            bool hasDiscord = File.Exists(paths.PhoenixExe);
+            if (hasDiscord)
+            {
+                try
+                {
+                    string existingVer = FileVersionInfo.GetVersionInfo(paths.PhoenixExe).FileVersion ?? "";
+                    if (existingVer.StartsWith("0.", StringComparison.Ordinal))
+                    {
+                        hasDiscord = false;
+                    }
+                }
+                catch { }
+            }
+            if (!hasDiscord)
+            {
+                token.ThrowIfCancellationRequested();
+                report(88, Loc.T("Запуск загрузчика Sunbird для установки Discord Phoenix…", "Opening Sunbird downloader to install Discord Phoenix…"));
+                var psi = new ProcessStartInfo(paths.SunbirdExe, "--install-discord") {
+                    WorkingDirectory = paths.SunbirdDir,
+                    UseShellExecute = false
+                };
+                using (var proc = Process.Start(psi))
+                {
+                    if (proc != null)
+                    {
+                        while (!proc.WaitForExit(200))
+                        {
+                            if (token.IsCancellationRequested)
+                            {
+                                try { proc.CloseMainWindow(); } catch { }
+                                token.ThrowIfCancellationRequested();
+                            }
+                        }
+                    }
+                }
+                hasDiscord = File.Exists(paths.PhoenixExe);
+            }
+
+            token.ThrowIfCancellationRequested();
+            report(97, Loc.T("Создание ярлыков и регистрация в Windows…", "Creating shortcuts & registering uninstaller…"));
+            RegisterWindowsIntegration(paths, opts);
+            report(100, hasDiscord
+                ? Loc.T("Установка успешно завершена!", "Installation complete!")
+                : Loc.T("Sunbird и плагины установлены. Запустите ярлык для докачки Discord.", "Sunbird & plugins installed. Launch shortcut to finish downloading Discord."));
+            return hasDiscord;
+        }
+        finally
+        {
+            if (Directory.Exists(work))
+            {
+                try { Directory.Delete(work, true); } catch { }
+            }
+        }
+    }
+#endif
+
+    internal static void Uninstall(InstallPaths paths, bool removeUserData, bool moveSelfOutOfSunbird)
     {
         StopRunningProcesses(paths);
 
@@ -928,6 +1401,17 @@ internal static class Setup
             try { Registry.CurrentUser.DeleteSubKeyTree(UninstallRegKey, false); } catch { }
         }
 
+        if (moveSelfOutOfSunbird)
+        {
+            string self = Path.GetFullPath(Self);
+            string sunbirdPrefix = Path.GetFullPath(paths.SunbirdDir).TrimEnd('\\') + "\\";
+            if (self.StartsWith(sunbirdPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(self))
+            {
+                string moved = GetCleanupMoveTarget(self, paths);
+                MoveFileEx(self, moved, 1 /* MOVEFILE_REPLACE_EXISTING */);
+            }
+        }
+
         if (Directory.Exists(paths.SunbirdDir))
         {
             RejectLinks(paths.SunbirdDir);
@@ -951,7 +1435,7 @@ internal static class Setup
 
     internal static void LaunchPhoenix(InstallPaths paths)
     {
-        Require(File.Exists(paths.SunbirdExe), "Sunbird не найден. Сначала выполните установку.");
+        Require(File.Exists(paths.SunbirdExe), Loc.T("Sunbird не найден. Сначала выполните установку.", "Sunbird not found. Please install first."));
         Process.Start(new ProcessStartInfo(paths.SunbirdExe) {
             WorkingDirectory = paths.SunbirdDir,
             UseShellExecute = true
@@ -1004,52 +1488,26 @@ internal static class Setup
                 {
                     if (dlg.ShowDialog() != DialogResult.OK) return 0;
                     bool wipe = dlg.RemoveUserData;
-                    string tempCopy = Path.Combine(Path.GetTempPath(), "PhoenixSunbird-Remove-" + Guid.NewGuid().ToString("N") + ".exe");
-                    File.Copy(Self, tempCopy, true);
-                    Process.Start(new ProcessStartInfo(tempCopy, "--remove " + Process.GetCurrentProcess().Id + (wipe ? " --wipe" : "")) {
-                        UseShellExecute = false
-                    });
+                    Uninstall(paths, wipe, true);
+                    MessageBox.Show(
+                        wipe
+                            ? Loc.T("Discord Phoenix, Sunbird и все их данные удалены.\nОбычный Discord не затронут.", "Discord Phoenix, Sunbird, and all their data have been removed.\nRegular Discord was not touched.")
+                            : Loc.T("Discord Phoenix и Sunbird удалены.\nНастройки и плагины сохранены в ", "Discord Phoenix and Sunbird removed.\nSettings and plugins kept in ") + paths.SunbirdHome + Loc.T("\nОбычный Discord не затронут.", "\nRegular Discord was not touched."),
+                        "Discord Phoenix + Sunbird",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
                     return 0;
                 }
             }
 
-            if (args.Length > 0 && args[0] == "--remove")
-            {
-                Require(args.Length >= 2, "Некорректные параметры удаления.");
-                int parentId = int.Parse(args[1]);
-                bool wipe = args.Any(a => a == "--wipe");
-                try { using (var parent = Process.GetProcessById(parentId)) parent.WaitForExit(15000); } catch { }
-
-                var paths = InstallPaths.Default();
-                Uninstall(paths, wipe);
-
-                MessageBox.Show(
-                    wipe
-                        ? "Discord Phoenix, Sunbird и все их данные удалены.\nОбычный Discord не затронут."
-                        : "Discord Phoenix и Sunbird удалены.\nНастройки и плагины сохранены в " + paths.SunbirdHome + "\nОбычный Discord не затронут.",
-                    "Discord Phoenix + Sunbird",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-
-                var cleanup = new ProcessStartInfo(
-                    Environment.GetEnvironmentVariable("ComSpec"),
-                    "/D /C ping -n 2 127.0.0.1 >nul & del /q \"%PHOENIX_SELF_DEL%\"") {
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
-                cleanup.EnvironmentVariables["PHOENIX_SELF_DEL"] = Self;
-                Process.Start(cleanup);
-                return 0;
-            }
-
-            Require(args.Length == 0, "Неизвестный параметр запуска.");
-            Require(Environment.OSVersion.Version.Major >= 10, "Требуется Windows 10 или Windows 11 (x64).");
+            Require(args.Length == 0, "Unknown launch argument.");
+            Require(Environment.OSVersion.Version.Major >= 10, Loc.T("Требуется Windows 10 или Windows 11 (x64).", "Windows 10 or Windows 11 (x64) is required."));
             Application.Run(new InstallerForm(InstallPaths.Default(), false));
             return 0;
         }
         catch (Exception ex)
         {
-            MessageBox.Show(ex.Message, "Discord Phoenix + Sunbird — ошибка", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(ex.Message, Loc.T("Discord Phoenix + Sunbird — ошибка", "Discord Phoenix + Sunbird — Error"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -1624,7 +2082,8 @@ internal sealed class InstallerForm : Form
             ForeColor = DarkTheme.TextSecondary,
             Location = new Point(26, 416),
             Size = new Size(468, 22),
-            AutoEllipsis = true
+            AutoEllipsis = true,
+            UseMnemonic = false
         };
         pctLabel = new Label {
             Text = "",
@@ -1645,7 +2104,8 @@ internal sealed class InstallerForm : Form
             ForeColor = DarkTheme.TextMuted,
             Location = new Point(26, 464),
             Size = new Size(528, 18),
-            AutoEllipsis = true
+            AutoEllipsis = true,
+            UseMnemonic = false
         };
 
         uninstallLink = new LinkLabel {
@@ -1706,8 +2166,10 @@ internal sealed class InstallerForm : Form
     void ApplyLanguage()
     {
         Text = Loc.T("Discord Phoenix + Sunbird — Установка", "Discord Phoenix + Sunbird — Setup");
-        subtitleLbl.Text = Loc.T("Полностью офлайн-установщик", "Fully offline installer") +
-            "  •  Phoenix " + Setup.PhoenixVersion + " + Sunbird " + Setup.SunbirdVersion;
+        string modeLabel = Setup.IsOnlineBuild
+            ? Loc.T("Онлайн-установщик", "Online installer")
+            : Loc.T("Полностью офлайн-установщик", "Fully offline installer");
+        subtitleLbl.Text = modeLabel + "  •  Phoenix " + Setup.PhoenixVersion + " + Sunbird " + Setup.SunbirdVersion;
         langBtn.Text = Loc.IsRu ? "EN" : "RU";
         infoText.Text = Loc.T(
             "Обычный Discord останется нетронутым — установка идёт в DiscordPhoenix + Sunbird",
@@ -1745,9 +2207,24 @@ internal sealed class InstallerForm : Form
 
         if (!finished && running == null)
         {
-            statusLabel.Text = alreadyInstalled
-                ? Loc.T("Discord Phoenix уже установлен — можно обновить или переустановить плагины.", "Discord Phoenix is already installed — you can update or reinstall plugins.")
-                : Loc.T("Готов к офлайн-установке • интернет не нужен • ~750 МБ на диске", "Ready for offline install • no internet needed • ~750 MB disk space");
+            if (alreadyInstalled)
+            {
+                statusLabel.Text = Loc.T(
+                    "Discord Phoenix уже установлен — можно обновить или переустановить плагины.",
+                    "Discord Phoenix is already installed — you can update or reinstall plugins.");
+            }
+            else if (Setup.IsOnlineBuild)
+            {
+                statusLabel.Text = Loc.T(
+                    "Онлайн-загрузка с серверов Discord и GitHub (SHA-256) • ~750 МБ на диске",
+                    "Downloads from official Discord & GitHub (SHA-256) • ~750 MB disk space");
+            }
+            else
+            {
+                statusLabel.Text = Loc.T(
+                    "Готов к офлайн-установке • интернет не нужен • ~750 МБ на диске",
+                    "Ready for offline install • no internet needed • ~750 MB disk space");
+            }
             primaryBtn.Text = alreadyInstalled ? Loc.T("Обновить", "Update") : Loc.T("Установить", "Install");
             cancelBtn.Text = Loc.T("Закрыть", "Close");
         }
@@ -1772,7 +2249,7 @@ internal sealed class InstallerForm : Form
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
             try
             {
-                Setup.Uninstall(paths, dlg.RemoveUserData);
+                Setup.Uninstall(paths, dlg.RemoveUserData, false);
                 uninstallLink.Visible = false;
                 primaryBtn.Text = Loc.T("Установить", "Install");
                 primaryBtn.NormalColor = DarkTheme.Accent;
@@ -1846,7 +2323,7 @@ internal sealed class InstallerForm : Form
 
         try
         {
-            await Task.Run(() => Setup.Install(
+            bool complete = await Task.Run(() => Setup.Install(
                 Setup.Self,
                 paths,
                 opts,
@@ -1858,9 +2335,18 @@ internal sealed class InstallerForm : Form
             progressBar.Value = 100;
             pctLabel.Text = "100%";
             statusLabel.ForeColor = Color.FromArgb(95, 224, 146);
-            statusLabel.Text = opts.InstallPlugins
-                ? Loc.T("Готово! Все 17 плагинов и настройки установлены. Можно запускать!", "Done! All 17 plugins and settings installed. Ready to launch!")
-                : Loc.T("Готово! Клиент Discord Phoenix + Sunbird установлен.", "Done! Discord Phoenix + Sunbird client installed.");
+            if (complete)
+            {
+                statusLabel.Text = opts.InstallPlugins
+                    ? Loc.T("Готово! Все 17 плагинов и настройки установлены. Можно запускать!", "Done! All 17 plugins and settings installed. Ready to launch!")
+                    : Loc.T("Готово! Клиент Discord Phoenix + Sunbird установлен.", "Done! Discord Phoenix + Sunbird client installed.");
+            }
+            else
+            {
+                statusLabel.Text = Loc.T(
+                    "Sunbird и плагины готовы! Нажмите «Запустить Phoenix», чтобы докачать клиент.",
+                    "Sunbird & plugins ready! Click \"Launch Phoenix\" to download Discord.");
+            }
             primaryBtn.Text = Loc.T("Запустить Phoenix", "Launch Phoenix");
             primaryBtn.NormalColor = DarkTheme.Green;
             primaryBtn.HoverColor = DarkTheme.GreenHover;

@@ -1,5 +1,7 @@
 .build-cache/
+.build-cache-v085/
 Phoenix-Sunbird-Setup.exe
+Phoenix-Sunbird-Setup-Online.exe
 *.zip
 *.zip.sha256
 *.tmp
